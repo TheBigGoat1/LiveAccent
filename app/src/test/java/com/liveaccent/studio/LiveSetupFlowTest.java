@@ -10,7 +10,7 @@ public class LiveSetupFlowTest {
     @Test public void localPreviewStartsWithoutBroadcast(){State s=state(0);assertEquals(Step.CHOOSE,next(s));assertTrue(canStart(s));}
     @Test public void phoneSetupPreparesVoiceAndPermissionsBeforeTikTok(){
         State s=state(1);assertEquals(Step.PREPARE_VOICE,next(s));assertFalse(canStart(s));
-        readyVoice(s);assertEquals(Step.PHONE_PERMISSIONS,next(s));s.phonePermissions=true;
+        readyVoice(s);assertEquals(Step.PHONE_PERMISSIONS,next(s));s.phonePermissions=true;s.tiktokAvailable=true;
         assertEquals(Step.OPEN_TIKTOK,next(s));s.tiktokReturned=true;
         assertEquals(Step.CONFIRM_TIKTOK,next(s));assertFalse(canStart(s));
         s.screenArmed=true;assertEquals(Step.SCREEN_SAMPLE,next(s));s.screenSamplePending=true;
@@ -21,7 +21,9 @@ public class LiveSetupFlowTest {
         s.screenMicReady=true;s.screenMicPending=false;
         assertEquals(Step.START_SPEAKING,next(s));assertTrue(canStart(s));
     }
-    private State readyPhone(){State s=state(1);readyVoice(s);s.phonePermissions=s.screenArmed=s.screenSamplePlayed=s.screenSampleConfirmed=s.screenMicReady=true;return s;}
+    private State readyPhone(){State s=state(1);readyVoice(s);s.phonePermissions=s.tiktokAvailable=s.screenArmed=s.screenSamplePlayed=s.screenSampleConfirmed=s.screenMicReady=true;return s;}
+    @Test public void deniedPermissionOpensSystemSettings(){State s=readyPhone();s.phonePermissions=false;s.phonePermissionSettings=true;assertEquals(Step.PHONE_PERMISSION_SETTINGS,next(s));assertFalse(canStart(s));}
+    @Test public void missingTikTokRequiresInstall(){State s=readyPhone();s.tiktokAvailable=false;assertEquals(Step.INSTALL_TIKTOK,next(s));assertFalse(canStart(s));}
     @Test public void phoneTestRequiresActualGeneratedSpeech(){
         State s=readyPhone();s.speaking=true;assertEquals(Step.SPEAK_MORE,next(s));
         s.generated=true;assertEquals(Step.VERIFY_LISTENER,next(s));s.viewerConfirmed=true;
