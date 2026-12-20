@@ -1,2 +1,4 @@
 sounddevice==0.5.3
 pyinstaller==6.11.1
+
+Pillow==12.1.1

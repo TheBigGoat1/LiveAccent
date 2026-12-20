@@ -1,6 +1,8 @@
 import unittest,io,wave,threading
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
-from bridge import server_address,pair,wav_to_pcm,Receiver
+from bridge import server_address,pair,wav_to_pcm,Receiver,get
+from camera_view import FrameBuffer,fetch_camera
+from PIL import Image
 from unittest.mock import patch
 
 def sample():
@@ -97,4 +99,38 @@ class BridgeTest(unittest.TestCase):
         with patch.object(r,'active',return_value=False):
             self.assertFalse(r.play_text(1,'Hello'))
         self.assertEqual(calls,['aborted'])
+    def test_camera_delay_and_cancel(self):
+        b=io.BytesIO()
+        Image.new('RGB',(90,160),(42,180,200)).save(b,format='JPEG')
+        jpeg=b.getvalue();f=FrameBuffer()
+        f.ingest(1,'active',1,jpeg,now=10.0)
+        f.ingest(1,'active',2,jpeg,now=11.0)
+        self.assertEqual(f.current(0,now=11.0)[1],2)
+        self.assertEqual(f.current(1000,now=11.0)[1],1)
+        self.assertIsNone(f.current(0,now=14.0))
+        f.ingest(2,'off',0,None,now=11.1)
+        self.assertIsNone(f.current(1000,now=11.2))
+        self.assertEqual(f.bytes,0)
+    def test_camera_receiver_network_image(self):
+        b=io.BytesIO();Image.new('RGB',(90,160),(211,90,120)).save(b,format='JPEG');jpeg=b.getvalue()
+        stop=threading.Event();calls=[];notice=[];buf=FrameBuffer()
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self,*args):pass
+            def do_GET(self):
+                calls.append(self.path)
+                self.send_response(200 if len(calls)==1 else 204)
+                self.send_header('X-Camera-State','active' if len(calls)==1 else 'off')
+                self.send_header('X-Camera-Epoch','1' if len(calls)==1 else '2')
+                self.send_header('X-Frame','7')
+                self.send_header('Content-Type','image/jpeg')
+                self.send_header('Content-Length',str(len(jpeg) if len(calls)==1 else 0))
+                self.end_headers()
+                if len(calls)==1:self.wfile.write(jpeg)
+                else:stop.set()
+        with ThreadingHTTPServer(('127.0.0.1',0),Handler) as server:
+            thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+            fetch_camera(f'http://127.0.0.1:{server.server_port}/token/',buf,stop,get,notice.append)
+            server.shutdown()
+        self.assertEqual(calls,['/token/pc-frame?after=0','/token/pc-frame?after=7'])
+        self.assertFalse(notice);self.assertIsNone(buf.current(0))
 if __name__=='__main__':unittest.main()

@@ -45,9 +45,11 @@ public class MainActivity extends ComponentActivity implements VoiceEngine.Liste
     ProcessCameraProvider provider;
     androidx.camera.core.Camera camera;
     boolean cameraWanted, front=true, fit=false, resumed=false, destroyed=false;
-    int cameraGeneration=0;
+    volatile int cameraGeneration=0;
+    volatile boolean shareCamera;
+    final java.util.concurrent.ExecutorService cameraAnalysis=java.util.concurrent.Executors.newSingleThreadExecutor();
     Dialog settings;
-    TextView liveBadge,liveAction,liveInfo,copyLink,pcTestButton,tiktokButton;
+    TextView liveBadge,liveAction,liveInfo,copyLink,pcTestButton,tiktokButton,shareCameraButton;
     boolean screenAudioArmed,returnFromTikTok;
     final android.os.Handler ui=new android.os.Handler(android.os.Looper.getMainLooper());
     final java.util.concurrent.ExecutorService delivery=java.util.concurrent.Executors.newSingleThreadExecutor();
@@ -90,7 +92,7 @@ public class MainActivity extends ComponentActivity implements VoiceEngine.Liste
         engine.route=StudioConfig.clampIndex(prefs.getInt("route",0),StudioConfig.ROUTES.length);
         engine.accent=prefs.getString("accent","en-US");engine.input=prefs.getString("input","en-US");
         engine.preferredVoice=prefs.getString("voice","");engine.systemMaleConfirmed=prefs.getString("maleConfirmed","").equals(engine.accent+"|"+engine.preferredVoice)&&!engine.preferredVoice.isEmpty();engine.repeat=prefs.getBoolean("repeat",true);
-        engine.fast=prefs.getBoolean("fast",true);engine.monitor=engine.route!=7&&prefs.getBoolean("monitor",true);engine.offline=prefs.getBoolean("offline",false);
+        engine.fast=prefs.getBoolean("fast",true);engine.segmented=prefs.getBoolean("segmented",true);engine.monitor=engine.route!=7&&prefs.getBoolean("monitor",true);engine.offline=prefs.getBoolean("offline",false);
         engine.speed=prefs.getFloat("speed",1f);engine.pitch=prefs.getFloat("pitch",1f);
         if(engine.initialized||engine.neuralMode())engine.configureVoice();
     }
@@ -144,6 +146,7 @@ public class MainActivity extends ComponentActivity implements VoiceEngine.Liste
         full(live,action("Open TikTok app",CYAN,0xff22334d,()->requestTikTokHandoff()));gap(live,8);
         liveAction=action("Connect / test",WHITE,0xff283c6e,()->liveAction());full(live,liveAction);
         pcTestButton=action("Send AI voice test (no mic)",CYAN,0xff22334d,()->{if(remoteReady()&&engine.maleReady())engine.sendTest(transcript.getText().toString());else status("Connect PC and prepare voice first","Wait for PC connected and male voice ready.");});pcTestButton.setVisibility(View.GONE);full(live,pcTestButton);
+        shareCameraButton=action("Share phone camera with PC",WHITE,0xff374b94,()->toggleCameraShare());shareCameraButton.setVisibility(View.GONE);full(live,shareCameraButton);
         copyLink=action("Copy private listener link",CYAN,0xff22334d,()->{LanAudioServer a=lan;if(a!=null){((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(android.content.ClipData.newPlainText("Private listener",a.url()));Toast.makeText(this,"Private link copied",Toast.LENGTH_SHORT).show();}});copyLink.setVisibility(View.GONE);full(live,copyLink);qrButton=action("Show listener QR",CYAN,0xff22334d,()->showQr());qrButton.setVisibility(View.GONE);full(live,qrButton);
         gap(live,6);full(live,action("Route setup guide  →",CYAN,0xff202744,()->showGuide()));full(root,live);gap(root,12);
 
@@ -165,7 +168,7 @@ public class MainActivity extends ComponentActivity implements VoiceEngine.Liste
         outputCredit=text("Machine Translated by Google",11,MUTED,false);outputCredit.setVisibility(View.GONE);full(transcriptPanel,outputCredit);
         full(root,transcriptPanel);gap(root,12);
 
-        gap(root,15);TextView foot=text("LiveAccent  ·  v0.11.0",11,MUTED,false);foot.setGravity(Gravity.CENTER);full(root,foot);
+        gap(root,15);TextView foot=text("LiveAccent  ·  v0.13.0",11,MUTED,false);foot.setGravity(Gravity.CENTER);full(root,foot);
     }
     void refreshConfig(){
         if(engine==null)return;
@@ -187,9 +190,25 @@ public class MainActivity extends ComponentActivity implements VoiceEngine.Liste
     }
     void toggleCamera(){
         if(directActive||connecting||releasing)return;
-        if(cameraWanted){cameraWanted=false;closeCamera();updateCameraFrame();return;}
+        if(cameraWanted){disableCameraShare();cameraWanted=false;closeCamera();updateCameraFrame();return;}
         if(checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED){requestPermissions(new String[]{Manifest.permission.CAMERA},12);return;}
         cameraWanted=true;updateCameraFrame();bindCamera();
+    }
+    void disableCameraShare(){
+        shareCamera=false;LanAudioServer a=lan;if(a!=null)a.setVideoEnabled(false);
+        if(shareCameraButton!=null)shareCameraButton.setText("Share phone camera with PC");
+    }
+    void toggleCameraShare(){
+        if(shareCamera){disableCameraShare();if(cameraWanted)bindCamera();return;}
+        if(engine.route!=7||!remoteReady()){status("Connect PC first","Pair the Windows bridge, then enable your phone camera.");return;}
+        if(checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED){requestPermissions(new String[]{Manifest.permission.CAMERA},15);return;}
+        startCameraShare();
+    }
+    void startCameraShare(){
+        if(lan==null||engine.route!=7||!remoteReady()||!resumed)return;
+        shareCamera=true;lan.setVideoEnabled(true);cameraWanted=true;updateCameraFrame();bindCamera();
+        shareCameraButton.setText("Stop sharing phone camera");
+        status("Phone camera sharing enabled","Open Phone Camera on the PC bridge. Add that window to LIVE Studio.");
     }
     void updateCameraFrame(){
         cameraView.setVisibility(cameraWanted?View.VISIBLE:View.GONE);cameraPlaceholder.setVisibility(cameraWanted?View.GONE:View.VISIBLE);
@@ -199,7 +218,7 @@ public class MainActivity extends ComponentActivity implements VoiceEngine.Liste
         ViewGroup.LayoutParams lp=cameraFrame.getLayoutParams();
         lp.height=cameraWanted?Math.max(dp(240),Math.round(width*(16f/9f))):dp(144);cameraFrame.setLayoutParams(lp);
     }
-    void closeCamera(){cameraGeneration++;if(camera!=null)camera.getCameraInfo().getZoomState().removeObservers(this);if(provider!=null)provider.unbindAll();camera=null;}
+    void closeCamera(){cameraGeneration++;LanAudioServer a=lan;if(a!=null)a.invalidateVideo();if(camera!=null)camera.getCameraInfo().getZoomState().removeObservers(this);if(provider!=null)provider.unbindAll();camera=null;}
     void bindCamera(){
         if(!cameraWanted||!resumed||destroyed||directActive||connecting||releasing)return;
         closeCamera();cameraPlaceholder.setVisibility(View.GONE);int ticket=cameraGeneration;cameraState.setText("STARTING…");cameraState.setTextColor(VIOLET);
@@ -214,18 +233,40 @@ public class MainActivity extends ComponentActivity implements VoiceEngine.Liste
                     .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
                     .setResolutionStrategy(new ResolutionStrategy(new android.util.Size(hd?1920:1280,hd?1080:720),ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER)).build();
                 Preview useCase=new Preview.Builder().setResolutionSelector(resolution).build();
-                useCase.setSurfaceProvider(cameraView.getSurfaceProvider());camera=provider.bindToLifecycle(this,selector,useCase);
+                useCase.setSurfaceProvider(cameraView.getSurfaceProvider());
+                final LanAudioServer receiver=lan;
+                if(shareCamera&&engine.route==7&&receiver!=null){
+                    final boolean quality=hd;final long videoEpoch=receiver.videoEpoch();
+                    ResolutionSelector analysisResolution=new ResolutionSelector.Builder()
+                        .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
+                        .setResolutionStrategy(new ResolutionStrategy(new android.util.Size(quality?1920:1280,quality?1080:720),ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER)).build();
+                    ImageAnalysis analysis=new ImageAnalysis.Builder().setResolutionSelector(analysisResolution)
+                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build();
+                    analysis.setAnalyzer(cameraAnalysis,new ImageAnalysis.Analyzer(){
+                        long last;
+                        public void analyze(ImageProxy image){
+                            try{
+                                long now=android.os.SystemClock.elapsedRealtime();
+                                if(ticket!=cameraGeneration||!shareCamera||receiver!=lan||!receiver.videoReceiverOnline()||now-last<(quality?85:66))return;
+                                last=now;byte[] jpeg=CameraFrameEncoder.encode(image,quality);
+                                if(jpeg!=null&&ticket==cameraGeneration&&shareCamera&&receiver==lan)receiver.offerFrame(videoEpoch,jpeg);
+                            }finally{image.close();}
+                        }
+                    });
+                    try{camera=provider.bindToLifecycle(this,selector,useCase,analysis);}
+                    catch(IllegalArgumentException unsupported){analysis.clearAnalyzer();provider.unbindAll();disableCameraShare();camera=provider.bindToLifecycle(this,selector,useCase);status("PC camera unavailable","This camera cannot combine preview and analysis at that resolution. Try lower camera quality.");}
+                }else camera=provider.bindToLifecycle(this,selector,useCase);
                 ResolutionInfo info=useCase.getResolutionInfo();resolutionLabel=info==null?"Camera preview":info.getResolution().getWidth()+" × "+info.getResolution().getHeight();
                 cameraMeta.setText(resolutionLabel+" • pinch to zoom • tap to focus");
                 final androidx.camera.core.Camera current=camera;current.getCameraInfo().getZoomState().observe(this,z->{if(camera==current&&z!=null)cameraMeta.setText(resolutionLabel+" • "+String.format(java.util.Locale.US,"%.1f×",z.getZoomRatio())+" • tap to focus");});
                 cameraView.setScaleType(fit?PreviewView.ScaleType.FIT_CENTER:PreviewView.ScaleType.FILL_CENTER);
-            }catch(Exception e){cameraState.setText("UNAVAILABLE");cameraState.setTextColor(PINK);cameraPlaceholder.setText("Camera unavailable\nClose other apps using the camera, then retry.");cameraPlaceholder.setVisibility(View.VISIBLE);if(creatorState!=null)creatorState.setText("Camera unavailable — return to studio and retry");}
+            }catch(Exception e){disableCameraShare();cameraState.setText("UNAVAILABLE");cameraState.setTextColor(PINK);cameraPlaceholder.setText("Camera unavailable\nClose other apps using the camera, then retry.");cameraPlaceholder.setVisibility(View.VISIBLE);if(creatorState!=null)creatorState.setText("Camera unavailable — return to studio and retry");}
         },ContextCompat.getMainExecutor(this));
     }
     void setLive(String badge,int color,String info){
         if(destroyed)return;liveBadge.setText(badge);liveBadge.setTextColor(color);liveInfo.setText(info);
         liveAction.setText(remoteActive()?"End connection":engine!=null&&engine.route==2?"Connect direct stream":engine!=null&&engine.route==6?"Start private Wi-Fi test":engine!=null&&engine.route==7?"Start PC bridge":engine!=null&&engine.route==1?"Screen-share microphone checklist":"Open route instructions");
-        liveAction.setEnabled(!releasing);copyLink.setVisibility(lan!=null&&engine.route==6?View.VISIBLE:View.GONE);qrButton.setVisibility(lan!=null&&engine.route==6?View.VISIBLE:View.GONE);pcTestButton.setVisibility(lan!=null&&engine!=null&&engine.route==7?View.VISIBLE:View.GONE);
+        liveAction.setEnabled(!releasing);copyLink.setVisibility(lan!=null&&engine.route==6?View.VISIBLE:View.GONE);qrButton.setVisibility(lan!=null&&engine.route==6?View.VISIBLE:View.GONE);pcTestButton.setVisibility(lan!=null&&engine!=null&&engine.route==7?View.VISIBLE:View.GONE);shareCameraButton.setVisibility(lan!=null&&engine!=null&&engine.route==7?View.VISIBLE:View.GONE);
     }
     void liveAction(){
         if(engine==null||releasing)return;
@@ -256,6 +297,10 @@ public class MainActivity extends ComponentActivity implements VoiceEngine.Liste
             boolean connected=lan.pcOnline();liveBadge.setText(connected?(lan.pocketMode()?"EXPRESSIVE PC":"PC CONNECTED"):"PC PAIRING");liveBadge.setTextColor(connected?CYAN:VIOLET);
             liveInfo.setText("Phone address: "+lan.address()+"\nPairing code: "+lan.pairingCode()+"\n"+(connected?(lan.pocketMode()?"Pocket TTS • American Michael • transcript only":"PC receiver polling"):"Waiting for Windows bridge")+" • delivered: "+(lan.pcPlayed()>0?"#"+lan.pcPlayed():"—")+"\nLIVE Studio: select CABLE Output. Mute physical microphone.");
             pcTestButton.setEnabled(remoteReady()&&engine.maleReady()&&!engine.running());
+            shareCameraButton.setEnabled(connected||shareCamera);
+            liveInfo.append("\nCamera: "+(!shareCamera?"not shared":!lan.videoReceiverOnline()?"waiting for PC window":lan.frameState().equals("active")?"sending portrait video":"waiting for a frame"));
+            liveInfo.append("\nAudio queued: "+lan.pcQueueSize()+(lan.pcStarted()>0?" • PC first write "+lan.pcStartDelayMs()+" ms (from queue)":""));
+            if(shareCamera&&!connected){disableCameraShare();if(cameraWanted)bindCamera();}
             if(connected&&lan.pocketMode()&&!"en-US".equals(engine.accent))liveInfo.append("\nExpressive PC requires American English. End connection, change accent in Settings, then re-pair.");
             if(pcVoiceReady()&&!engine.running()&&!engine.preparing){status.setText("Expressive PC voice ready");hint.setText("Send AI voice test to audition through LIVE Studio.");}
             changed();
@@ -301,7 +346,7 @@ public class MainActivity extends ComponentActivity implements VoiceEngine.Liste
         if(!remoteActive()||releasing)return;
         remoteGeneration++;
         if(engine!=null&&engine.running())engine.stop();
-        LanAudioServer a=lan;lan=null;if(a!=null)a.close();
+        boolean wasSharing=shareCamera;disableCameraShare();LanAudioServer a=lan;lan=null;if(a!=null)a.close();
         boolean wasDirect=directView!=null;
         connecting=false;directActive=false;
         if(wasDirect){
@@ -312,6 +357,7 @@ public class MainActivity extends ComponentActivity implements VoiceEngine.Liste
                 if(!destroyed){cameraButton.setEnabled(true);flipButton.setEnabled(true);frameButton.setEnabled(true);creatorButton.setEnabled(true);updateCameraFrame();if(cameraWanted&&resumed)bindCamera();setLive("NOT LIVE",PINK,"Direct connection ended.");}
             });
         }
+        if(wasSharing&&!wasDirect&&cameraWanted&&resumed&&!destroyed)bindCamera();
         if(!destroyed)setLive("NOT LIVE",PINK,wasDirect?"Closing stream and releasing camera…":"Private test ended.");
     }
     @Override public void deliverText(String text,java.util.function.Consumer<Boolean> result){
@@ -397,7 +443,7 @@ public class MainActivity extends ComponentActivity implements VoiceEngine.Liste
         if(remoteActive()){Toast.makeText(this,"End the current connection before changing routes",Toast.LENGTH_SHORT).show();return;}
         String[] routes={"Windows LIVE Studio · recommended","Mobile Gaming screen share · experimental","TikTok stream key · direct RTMP","Private listener test"};
         new android.app.AlertDialog.Builder(this).setTitle("Connect TikTok LIVE").setItems(routes,(d,which)->{
-            if(which==0){chooseRoute(7);new android.app.AlertDialog.Builder(this).setTitle("TikTok LIVE Studio PC bridge").setMessage("1. Install VB-CABLE and open the LiveAccent PC Bridge on Windows.\n2. Connect PC and phone to the same trusted Wi-Fi.\n3. In LIVE Studio select CABLE Output as microphone; mute your physical mic and other audio sources.\n4. Start PC bridge here, enter address and pairing code on PC.\n5. Send AI voice test, verify the audio meter and remote listener. Then tap Start speaking.").setPositiveButton("Start PC bridge",(a,b)->startLan()).setNegativeButton("Later",null).show();}
+            if(which==0){chooseRoute(7);new android.app.AlertDialog.Builder(this).setTitle("TikTok LIVE Studio PC bridge").setMessage("1. Install VB-CABLE and open the LiveAccent PC Bridge on Windows.\n2. Connect PC and phone to the same trusted Wi-Fi.\n3. In LIVE Studio select CABLE Output as microphone; mute your physical mic and other audio sources.\n4. Start PC bridge here, enter address and pairing code on PC.\n5. Share phone camera here, then open Phone Camera on the PC and select that window in LIVE Studio.\n6. Send AI voice test. Verify camera, audio meter and remote listener. Then tap Start speaking.").setPositiveButton("Start PC bridge",(a,b)->startLan()).setNegativeButton("Later",null).show();}
             else if(which==1){chooseRoute(1);new android.app.AlertDialog.Builder(this).setTitle("Open TikTok LIVE setup").setMessage("In TikTok, tap + → LIVE → Mobile Gaming (if offered). Enable device audio and mute TikTok microphone. Return to LiveAccent to confirm. This is an experimental screen-share route, not microphone replacement.").setPositiveButton("Open TikTok",(a,b)->openTikTok(true)).setNegativeButton("Checklist",(a,b)->screenChecklist()).show();}
             else if(which==2){chooseRoute(2);liveAction();}
             else{chooseRoute(6);startLan();}
@@ -473,15 +519,15 @@ public class MainActivity extends ComponentActivity implements VoiceEngine.Liste
         String[] speedNames={"0.85× · relaxed","1.0× · natural","1.15× · faster"};float[] speeds={.85f,1f,1.15f};int si=engine.speed<.95f?0:engine.speed>1.05f?2:1;Spinner speed=spinner(speedNames,si);field(voice,"Speech speed",speed);
         String[] toneNames={"Lower","Natural","Higher"};float[] pitches={.9f,1f,1.1f};Spinner pitch=spinner(toneNames,engine.pitch<.95f?0:engine.pitch>1.05f?2:1);field(voice,"Voice tone",pitch);
         Switch offline=toggle("Use on-device recognition only",engine.offline);full(voice,offline);full(voice,action("Android voice settings",CYAN,0xff24344d,()->{try{startActivity(new android.content.Intent("com.android.settings.TTS_SETTINGS"));}catch(Exception e){Toast.makeText(this,"Open Android Settings → Text-to-speech output",Toast.LENGTH_LONG).show();}}));full(voice,text("Different languages use on-device translation after a Wi-Fi model download. English accent changes do not require a translation model. Voice availability depends on installed Android speech services.",12,MUTED,false));full(box,voice);gap(box,12);
-        LinearLayout audio=card();full(audio,text("AUDIO & CAMERA",13,CYAN,true));Switch monitor=toggle("Play transformed audio locally",engine.monitor),repeat=toggle("Listen again after each phrase",engine.repeat),hide=toggle("Hide transcript during screen share",prefs.getBoolean("hideTranscript",false)),fitMode=toggle("Fit camera frame (no crop)",fit),highQuality=toggle("Request 1080p camera (higher quality)",hd),fastMode=toggle("Fast remote phrase pipeline",engine.fast),caption=toggle("Show captions in Creator View",subtitles);
-        full(audio,monitor);full(audio,repeat);full(audio,fastMode);full(audio,text("Fast mode works with private Wi-Fi or direct stream, local playback off, and repeat on. It listens while earlier speech is generated. Still phrase-based.",12,MUTED,false));full(audio,hide);full(audio,fitMode);full(audio,highQuality);full(audio,caption);full(audio,text("Use headphones to reduce echo. Screen-share routes output media audio even if local preview is off; adjust your own device volume carefully.",12,MUTED,false));full(box,audio);gap(box,12);
+        LinearLayout audio=card();full(audio,text("AUDIO & CAMERA",13,CYAN,true));Switch monitor=toggle("Play transformed audio locally",engine.monitor),repeat=toggle("Listen again after each phrase",engine.repeat),hide=toggle("Hide transcript during screen share",prefs.getBoolean("hideTranscript",false)),fitMode=toggle("Fit camera frame (no crop)",fit),highQuality=toggle("Request 1080p camera (higher quality)",hd),fastMode=toggle("Fast remote phrase pipeline",engine.fast),segmentMode=toggle("Responsive segmented recognition (Android 13+)",engine.segmented),caption=toggle("Show captions in Creator View",subtitles);
+        full(audio,monitor);full(audio,repeat);full(audio,fastMode);full(audio,segmentMode);full(audio,text("Fast mode works with private Wi-Fi or direct stream, local playback off, and repeat on. It listens while earlier speech is generated. Segmented recognition is requested on supported Android speech services; otherwise regular phrases are used.",12,MUTED,false));full(audio,hide);full(audio,fitMode);full(audio,highQuality);full(audio,caption);full(audio,text("Use headphones to reduce echo. Screen-share routes output media audio even if local preview is off; adjust your own device volume carefully.",12,MUTED,false));full(box,audio);gap(box,12);
         LinearLayout routeCard=card();full(routeCard,text("LIVE CONNECTION",13,PINK,true));Spinner route=spinner(StudioConfig.ROUTES,engine.route);field(routeCard,"Broadcast route",route);
         TextView guide=text(StudioConfig.ROUTE_GUIDES[engine.route],12,MUTED,false);gap(routeCard,9);full(routeCard,guide);route.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){public void onNothingSelected(AdapterView<?> v){}public void onItemSelected(AdapterView<?> p,View v,int i,long id){guide.setText(StudioConfig.ROUTE_GUIDES[i]);if(i!=engine.route&&StudioConfig.remote(i))monitor.setChecked(false);}});
         full(box,routeCard);gap(box,17);
         TextView save=action("Save settings",WHITE,BLUE,()->{
             int v=voices.getSelectedItemPosition();String id=v>=0&&v<ids.size()?ids.get(v):"";String selectedAccent=StudioConfig.ACCENTS[accent.getSelectedItemPosition()];
             prefs.edit().putString("input",StudioConfig.ACCENTS[input.getSelectedItemPosition()]).putString("accent",StudioConfig.ACCENTS[accent.getSelectedItemPosition()]).putString("voice",id).putString("maleConfirmed",maleConfirm.isChecked()&&!id.isEmpty()?selectedAccent+"|"+id:"")
-                .putFloat("speed",speeds[speed.getSelectedItemPosition()]).putFloat("pitch",pitches[pitch.getSelectedItemPosition()]).putInt("route",route.getSelectedItemPosition()).putBoolean("offline",offline.isChecked()).putBoolean("monitor",monitor.isChecked()).putBoolean("repeat",repeat.isChecked()).putBoolean("hideTranscript",hide.isChecked()).putBoolean("fit",fitMode.isChecked()).putBoolean("hd",highQuality.isChecked()).putBoolean("fast",fastMode.isChecked()).putBoolean("subtitles",caption.isChecked()).apply();
+                .putFloat("speed",speeds[speed.getSelectedItemPosition()]).putFloat("pitch",pitches[pitch.getSelectedItemPosition()]).putInt("route",route.getSelectedItemPosition()).putBoolean("offline",offline.isChecked()).putBoolean("monitor",monitor.isChecked()).putBoolean("repeat",repeat.isChecked()).putBoolean("hideTranscript",hide.isChecked()).putBoolean("fit",fitMode.isChecked()).putBoolean("hd",highQuality.isChecked()).putBoolean("fast",fastMode.isChecked()).putBoolean("segmented",segmentMode.isChecked()).putBoolean("subtitles",caption.isChecked()).apply();
             fit=fitMode.isChecked();hd=highQuality.isChecked();subtitles=caption.isChecked();cameraView.setScaleType(fit?PreviewView.ScaleType.FIT_CENTER:PreviewView.ScaleType.FILL_CENTER);frameButton.setText(fit?"Fit":"Fill");applyPrefs();refreshConfig();settings.dismiss();if(cameraWanted)bindCamera();
         });primaryBackground(save,false);full(box,save);settings.show();if(settings.getWindow()!=null){settings.getWindow().setLayout(-1,-1);settings.getWindow().setStatusBarColor(BG);settings.getWindow().setNavigationBarColor(BG);}
     }
@@ -503,10 +549,10 @@ public class MainActivity extends ComponentActivity implements VoiceEngine.Liste
         prepareButton.setText(male?(engine.neural.loading?"Preparing male voice…":"Download male voice · 103 MB"):engine.preparing?"Downloading languages…":"Prepare languages over Wi-Fi");
         previewButton.setEnabled(!running&&engine.ready&&!engine.preparing);previewButton.setAlpha(previewButton.isEnabled()?1f:.55f);
     }
-    @Override public void onRequestPermissionsResult(int r,String[] p,int[] g){super.onRequestPermissionsResult(r,p,g);if(g.length==0||g[0]!=PackageManager.PERMISSION_GRANTED){if(r==11)status("Microphone permission denied","Enable microphone in Android app permissions.");if(r==12||r==13||r==14)cameraState.setText("PERMISSION DENIED");return;}if(r==11){if(remoteReady())engine.start();}if(r==13)directDialog();if(r==14)openCreator();if(r==12){cameraWanted=true;updateCameraFrame();bindCamera();}}
+    @Override public void onRequestPermissionsResult(int r,String[] p,int[] g){super.onRequestPermissionsResult(r,p,g);if(g.length==0||g[0]!=PackageManager.PERMISSION_GRANTED){if(r==11)status("Microphone permission denied","Enable microphone in Android app permissions.");if(r==12||r==13||r==14||r==15)cameraState.setText("PERMISSION DENIED");return;}if(r==11){if(remoteReady())engine.start();}if(r==15)startCameraShare();if(r==13)directDialog();if(r==14)openCreator();if(r==12){cameraWanted=true;updateCameraFrame();bindCamera();}}
     @Override protected void onResume(){super.onResume();resumed=true;if(cameraWanted)bindCamera();if(returnFromTikTok){returnFromTikTok=false;ui.post(()->{if(resumed&&!destroyed&&engine.route==1)screenChecklist();});}}
     @Override protected void onStop(){resumed=false;screenAudioArmed=false;if(creator!=null)exitCreator();stopRemote();closeCamera();if(engine!=null&&(engine.running()||engine.preparing))engine.stop();super.onStop();}
-    @Override protected void onDestroy(){destroyed=true;stopRemote();ui.removeCallbacksAndMessages(null);broadcast.close();delivery.shutdownNow();closeCamera();if(engine!=null)engine.close();super.onDestroy();}
+    @Override protected void onDestroy(){destroyed=true;stopRemote();ui.removeCallbacksAndMessages(null);broadcast.close();delivery.shutdownNow();closeCamera();cameraAnalysis.shutdownNow();if(engine!=null)engine.close();super.onDestroy();}
     final class WaveView extends View {
         final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);final float[] values=new float[44];
         WaveView(){super(MainActivity.this);setContentDescription("Microphone input level");}

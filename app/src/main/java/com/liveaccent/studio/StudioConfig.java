@@ -15,7 +15,7 @@ final class StudioConfig {
         "Android does not let LiveAccent replace TikTok's microphone input. Native camera LIVE remains unverified. Use the screen-share test or an authorized external audio route.",
         "Optional wired audio interface or another supported receiver. Check device compatibility and verify that only transformed media audio is sent. No hardware connection is automatically configured.",
         "Connect two devices to the same trusted Wi-Fi. Start private test, open the generated link on the second device, tap Start listening, then Start speaking here. Voice-only; no TikTok broadcast.",
-        "Recommended for TikTok LIVE Studio on Windows. Start PC bridge; enter the phone address and pairing code in LiveAccent PC Bridge. Select VB-Audio CABLE Input on PC, then CABLE Output as LIVE Studio microphone. Mute your physical mic and other audio sources; verify meter and remote listener before going public."
+        "Recommended for TikTok LIVE Studio on Windows. Start PC bridge; enter the phone address and pairing code in LiveAccent PC Bridge. Select VB-Audio CABLE Input on PC, then CABLE Output as LIVE Studio microphone. Share the phone camera and open Phone Camera on PC. In LIVE Studio add Window Capture and mute physical mic and desktop audio. Verify picture, meter and remote listener before going public."
     };
     static int clampIndex(int index, int size) { return Math.max(0, Math.min(index,size-1)); }
     static int accentIndex(String tag) {

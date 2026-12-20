@@ -79,4 +79,44 @@ public class TransportTest {
             HttpURLConnection removed=get(base+"pc-valid?id=2");assertEquals(410,removed.getResponseCode());removed.disconnect();
         }
     }
+    @Test public void cameraPairConsentAndLatestFrame() throws Exception {
+        try(LanAudioServer server=new LanAudioServer(InetAddress.getByName("127.0.0.1"))){
+            String base=server.url();
+            HttpURLConnection denied=get(base+"pc-frame?after=0");assertEquals(403,denied.getResponseCode());denied.disconnect();
+            HttpURLConnection pair=get("http://"+server.address()+"/pair?code="+server.pairingCode());assertEquals(200,pair.getResponseCode());pair.getInputStream().close();pair.disconnect();
+            HttpURLConnection off=get(base+"pc-frame?after=0");assertEquals(204,off.getResponseCode());assertEquals("off",off.getHeaderField("X-Camera-State"));off.disconnect();
+            assertTrue(server.videoReceiverOnline());assertFalse(server.pcOnline()); // video cannot advertise audio readiness
+            byte[] jpeg={(byte)255,(byte)216,1,(byte)217};
+            assertFalse(server.offerFrame(server.videoEpoch(),jpeg));
+            server.setVideoEnabled(true);long epoch=server.videoEpoch();
+            assertFalse(server.offerFrame(epoch,new byte[]{1,2,3,4}));
+            assertTrue(server.offerFrame(epoch,jpeg));byte[] latest={(byte)255,(byte)216,2,(byte)217};assertTrue(server.offerFrame(epoch,latest));
+            HttpURLConnection frame=get(base+"pc-frame?after=0");assertEquals(200,frame.getResponseCode());assertEquals("image/jpeg",frame.getContentType());assertEquals("2",frame.getHeaderField("X-Frame"));assertEquals(Long.toString(epoch),frame.getHeaderField("X-Camera-Epoch"));assertArrayEquals(latest,frame.getInputStream().readAllBytes());frame.disconnect();
+            HttpURLConnection noNew=get(base+"pc-frame?after=2");assertEquals(204,noNew.getResponseCode());assertEquals("active",noNew.getHeaderField("X-Camera-State"));noNew.disconnect();
+            server.invalidateVideo();assertFalse(server.offerFrame(epoch,jpeg));
+            HttpURLConnection waiting=get(base+"pc-frame?after=0");assertEquals(204,waiting.getResponseCode());assertEquals("waiting",waiting.getHeaderField("X-Camera-State"));waiting.disconnect();
+            server.setVideoEnabled(false);HttpURLConnection stopped=get(base+"pc-frame?after=0");assertEquals(204,stopped.getResponseCode());assertEquals("off",stopped.getHeaderField("X-Camera-State"));stopped.disconnect();
+        }
+    }
+    @Test public void actualPcStartAcknowledgement() throws Exception {
+        try(LanAudioServer server=new LanAudioServer(InetAddress.getByName("127.0.0.1"))){
+            String base=server.url();
+            HttpURLConnection pair=get("http://"+server.address()+"/pair?code="+server.pairingCode());assertEquals(200,pair.getResponseCode());pair.getInputStream().close();pair.disconnect();
+            HttpURLConnection cursor=get(base+"pc-cursor");assertEquals(200,cursor.getResponseCode());cursor.getInputStream().close();cursor.disconnect();
+            assertTrue(server.offer(wave((short)12)));assertEquals(1,server.pcQueueSize());
+            HttpURLConnection start=get(base+"pc-start?id=1");assertEquals(204,start.getResponseCode());start.disconnect();assertEquals(1,server.pcStarted());assertTrue(server.pcStartDelayMs()>=0);
+            assertEquals(0,server.pcPlayed());
+            HttpURLConnection ack=get(base+"pc-ack?id=1");assertEquals(204,ack.getResponseCode());ack.disconnect();assertEquals(1,server.pcPlayed());assertEquals(0,server.pcQueueSize());
+        }
+    }
+    @Test public void segmentedFinalDeduplication(){
+        SegmentTranscript regular=new SegmentTranscript();
+        assertEquals("Normal phrase",regular.finalRemainder("Normal phrase"));
+        SegmentTranscript segments=new SegmentTranscript();
+        assertEquals("Hello there.",segments.segment("Hello there."));
+        assertEquals("Welcome back",segments.segment("Welcome back"));
+        assertEquals("",segments.finalRemainder("hello there welcome back"));
+        assertEquals("today!",segments.finalRemainder("hello there, welcome back today!"));
+        assertEquals("",segments.finalRemainder("Hello friend welcome back today!"));
+    }
 }

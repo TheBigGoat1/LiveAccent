@@ -36,3 +36,9 @@ CI now builds the ARM64 package for the Galaxy S21 by default to omit unnecessar
 ### v0.12: expressive PC voice + TikTok handoff
 - Optional Pocket TTS on Windows (American Michael voice): streaming PCM directly into VB-CABLE from CPU model, with private paired text-only delivery and bounded queue. See [PC setup](pc/README.md). Requires Python 3.11 and first-use local model download. No paid API or raw mic audio to the PC. The standard Kokoro mode is retained.
 - Open TikTok app from the home LIVE card. Mobile Gaming setup opens installed TikTok and reopens the manual audio checklist on return. No guaranteed deep link into LIVE creation, no automatic broadcast, no native mic replacement. Switching apps stops an active LiveAccent connection to avoid misleading LIVE status.
+
+### v0.13: integrated PC camera + responsive recognition
+- Explicit paired phone camera sharing, latest-frame portrait JPEG transport, separate Windows Camera window for LIVE Studio Window Capture, front/rear selection, zoom/focus, adjustable PC preview delay (0–3000 ms). No Scrcpy for this route.
+- Camera sharing is off by default and ends when the phone connection stops. Video requests cannot keep a failed audio connection marked online. Readiness indicators show queued audio, acknowledged playback and text/WAV queue-to-first-PC-write latency, not viewer latency.
+- Android 13+ expressive sessions may request committed recognition segments using the speech service's segmented-session API; no speculative partial transcripts are spoken. Provider-dependent support with regular phrase fallback. Not guaranteed continuous speech or sub-second end-to-end latency.
+- Live Studio remains an external authorized broadcaster. Phone-only native TikTok microphone replacement remains unsupported; verify a real remote listener and actual Samsung camera before public LIVE.

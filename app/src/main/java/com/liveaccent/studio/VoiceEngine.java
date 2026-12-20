@@ -38,7 +38,7 @@ final class VoiceEngine {
     final PhraseQueue pending=new PhraseQueue(3);
     final TranslationBridge translation=new TranslationBridge();
     final NeuralVoice neural;
-    boolean systemMaleConfirmed,pcSession;
+    boolean systemMaleConfirmed,pcSession,segmented=true,segmentedDisabled;
     int voiceConfig;
     TextToSpeech tts;
     SpeechRecognizer recognizer;
@@ -124,7 +124,7 @@ final class VoiceEngine {
         if(!liveVoiceReady()){if(neuralMode())prepareMaleVoice();else listener.status("Voice not ready","Open Settings and select an installed voice.");return;}
         if(!maleReady()&&route!=0){listener.status("Confirm male voice first","Audition the voice, then confirm its sound in Settings.");return;}
         if(!languageReady()){prepareLanguages();return;}
-        epoch++;pcSession=route==7&&listener.pcVoiceReady();testOnly=false;active=true;failures=0;phrases=0;pending.clear();listener.metrics(-1,0);listener.output("",needsTranslation());notifyState();listen();
+        epoch++;segmentedDisabled=false;pcSession=route==7&&listener.pcVoiceReady();testOnly=false;active=true;failures=0;phrases=0;pending.clear();listener.metrics(-1,0);listener.output("",needsTranslation());notifyState();listen();
     }
     void notifyState(){listener.queue(pending.size()+(busy?1:0),listening);listener.changed();}
     void disposeRecognizer(){if(recognizer!=null){SpeechRecognizer old=recognizer;recognizer=null;try{old.cancel();old.destroy();}catch(Exception ignored){}}}
@@ -132,6 +132,8 @@ final class VoiceEngine {
     void listen(){
         if(closed||!active||listening||pending.full()||(!fastMode()&&hasPending()))return;
         int ticket=++generation;
+        final boolean segmentRequest=segmented&&!segmentedDisabled&&pcSession&&fastMode()&&Build.VERSION.SDK_INT>=33;
+        final SegmentTranscript segments=new SegmentTranscript();
         try{
             disposeRecognizer();
             if(offline){
@@ -144,7 +146,7 @@ final class VoiceEngine {
             listening=true;speechEnd=0;notifyState();
             recognizer.setRecognitionListener(new RecognitionListener(){
                 boolean current(){return !closed&&active&&ticket==generation&&listening;}
-                public void onReadyForSpeech(Bundle b){if(current())listener.status("Listening • speak now",fastMode()?"Speak in short phrases. Voice generation can overlap the next phrase.":"Pause briefly at the end of each phrase.");}
+                public void onReadyForSpeech(Bundle b){if(current())listener.status("Listening • speak now",segmentRequest?"Speak naturally. Requesting short confirmed speech segments.":fastMode()?"Speak in short phrases. Voice generation can overlap the next phrase.":"Pause briefly at the end of each phrase.");}
                 public void onBeginningOfSpeech(){if(current())listener.status("Listening • speak now","Speak naturally.");}
                 public void onRmsChanged(float db){if(current())listener.meter(Math.max(0,Math.min(1,(db+2)/12f)));}
                 public void onBufferReceived(byte[] b){}
@@ -152,23 +154,43 @@ final class VoiceEngine {
                 public void onError(int e){
                     if(!current())return;
                     listening=false;listener.meter(0);notifyState();
-                    if(repeat&&(e==SpeechRecognizer.ERROR_NO_MATCH||e==SpeechRecognizer.ERROR_SPEECH_TIMEOUT)){
+                    if(segmentRequest&&!segments.hasSegments()&&e!=SpeechRecognizer.ERROR_NO_MATCH&&e!=SpeechRecognizer.ERROR_SPEECH_TIMEOUT){
+                        segmentedDisabled=true;listener.status("Switching speech recognition","Segmented mode unavailable; using regular phrases.");scheduleListen(250);
+                    }else if(repeat&&(e==SpeechRecognizer.ERROR_NO_MATCH||e==SpeechRecognizer.ERROR_SPEECH_TIMEOUT)){
                         listener.status("Waiting for speech","Speak again when listening resumes.");scheduleListen(350);
                     }else if(repeat&&retryable(e)&&++failures<=3){
                         listener.status("Recovering recognition","Retry "+failures+" of 3. Check microphone and network.");scheduleListen(500L*failures);
                     }else fail("Recognition paused","Speech service error ("+e+"). Tap Start speaking to retry.");
                 }
+                String first(Bundle b){
+                    ArrayList<String> words=b==null?null:b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                    return words==null||words.isEmpty()||words.get(0)==null?"":words.get(0).trim();
+                }
+                void enqueue(String text,long ended){
+                    if(text.isEmpty())return;
+                    listener.transcript(text);
+                    if(!pending.offer(text,ended)){fail("Speech queue full","Pause between phrases to keep audio in sync.");return;}
+                    notifyState();pump();
+                }
+                @Override public void onSegmentResults(Bundle b){
+                    if(!current())return;
+                    String text=segments.segment(first(b));
+                    if(!text.isEmpty()){failures=0;listener.status("Listening • segment delivered","Speak naturally; the PC voice is processing confirmed segments.");enqueue(text,SystemClock.elapsedRealtime());}
+                }
+                @Override public void onEndOfSegmentedSession(){
+                    if(!current())return;
+                    listening=false;listener.meter(0);notifyState();
+                    if(active&&repeat)scheduleListen(100);else finishSessionIfIdle();
+                }
                 public void onResults(Bundle b){
                     if(!current())return;
                     listening=false;listener.meter(0);failures=0;
-                    ArrayList<String> words=b==null?null:b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-                    if(words==null||words.isEmpty()||words.get(0).trim().isEmpty()){
-                        if(repeat)scheduleListen(220);else finishSessionIfIdle();return;
+                    String text=segments.finalRemainder(first(b));
+                    if(text.isEmpty()){
+                        notifyState();if(repeat)scheduleListen(150);else finishSessionIfIdle();return;
                     }
-                    String text=words.get(0).trim();listener.transcript(text);
-                    if(!pending.offer(text,speechEnd==0?SystemClock.elapsedRealtime():speechEnd)){fail("Speech queue full","Pause between phrases to keep audio in sync.");return;}
-                    notifyState();pump();
-                    if(fastMode()&&!pending.full())scheduleListen(100);
+                    enqueue(text,speechEnd==0?SystemClock.elapsedRealtime():speechEnd);
+                    if(active&&fastMode()&&!pending.full())scheduleListen(100);
                 }
                 public void onPartialResults(Bundle b){
                     if(!current()||b==null)return;
@@ -181,6 +203,10 @@ final class VoiceEngine {
             intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
             intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE,input);
             intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS,true);
+            if(segmentRequest){
+                intent.putExtra(RecognizerIntent.EXTRA_SEGMENTED_SESSION,RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS);
+                intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,650L);
+            }
             if(offline)intent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE,true);
             listener.status("Opening microphone","Wait for the listening indicator.");recognizer.startListening(intent);
         }catch(Exception e){fail("Microphone unavailable","Check permission and Android speech settings.");}
