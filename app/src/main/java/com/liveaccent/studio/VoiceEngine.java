@@ -25,6 +25,7 @@ final class VoiceEngine {
         void meter(float level);
         void metrics(long latencyMs, int phrases);
         void changed();
+        void deliver(File wav, java.util.function.Consumer<Boolean> result);
     }
     final Handler main=new Handler(Looper.getMainLooper());
     final Context context;
@@ -146,6 +147,18 @@ final class VoiceEngine {
     void onRendered(String id){
         if(closed||!busy||!id.equals(renderId))return;
         if(rendered==null||rendered.length()<44){fail("Audio file unavailable","Try a different installed voice.");return;}
+        if(active&&StudioConfig.remote(route)){
+            listener.status("Sending AI voice","Preparing generated audio for the selected receiver.");
+            listener.deliver(rendered,accepted->{
+                if(closed||!busy||!id.equals(renderId))return;
+                if(!accepted){fail("Audio delivery interrupted","Check the connection, or pause to let the audio queue drain.");return;}
+                playRendered();
+            });
+            return;
+        }
+        playRendered();
+    }
+    void playRendered(){
         if(active)phrases++;
         if(active&&!StudioConfig.audioOutput(route,monitor)){listener.metrics(SystemClock.elapsedRealtime()-(speechEnd==0?renderStart:speechEnd),phrases);finish();return;}
         try{

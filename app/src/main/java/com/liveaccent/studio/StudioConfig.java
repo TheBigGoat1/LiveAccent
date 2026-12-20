@@ -6,14 +6,15 @@ import java.util.Locale;
 final class StudioConfig {
     static final String[] ACCENT_NAMES = {"American English", "British English", "Australian English", "Canadian English", "Indian English"};
     static final String[] ACCENTS = {"en-US", "en-GB", "en-AU", "en-CA", "en-IN"};
-    static final String[] ROUTES = {"Local voice preview", "TikTok Mobile Gaming / screen share", "Direct RTMP / RTMPS", "TikTok LIVE Studio / cast", "TikTok device camera LIVE", "External audio / hardware"};
+    static final String[] ROUTES = {"Local voice preview", "TikTok Mobile Gaming / screen share", "Direct RTMP / RTMPS", "TikTok LIVE Studio / cast", "TikTok device camera LIVE", "External audio / hardware", "Private Wi-Fi listener test"};
     static final String[] ROUTE_GUIDES = {
         "Start speaking, pause briefly and listen to the transformed voice. No broadcast is active.",
         "In TikTok select Mobile Gaming LIVE. Enable device audio and disable TikTok mic audio if supported. Begin an authorized test LIVE, return to LiveAccent, enable camera if desired and start speaking. Ask a second device to confirm AI audio only. Screen sharing can expose on-screen content.",
-        "Requires an authorized server URL and stream key. Direct audio/video encoding and publishing are not implemented in this release. Never share your stream key in chat.",
+        "Requires an authorized RTMP/RTMPS server and stream key. Connect from the LIVE card, then start speaking. Sends portrait camera video and synthesized speech (silence between phrases), not the raw mic. Test with a remote viewer before going public.",
         "Requires an authorized LIVE Studio or cast session and a compatible receiver. Verify audio routing on the receiver; this release does not establish a cast connection.",
         "Android does not let LiveAccent replace TikTok's microphone input. Native camera LIVE remains unverified. Use the screen-share test or an authorized external audio route.",
-        "Optional wired audio interface or another supported receiver. Check device compatibility and verify that only transformed media audio is sent. No hardware connection is automatically configured."
+        "Optional wired audio interface or another supported receiver. Check device compatibility and verify that only transformed media audio is sent. No hardware connection is automatically configured.",
+        "Connect two devices to the same trusted Wi-Fi. Start private test, open the generated link on the second device, tap Start listening, then Start speaking here. Voice-only; no TikTok broadcast."
     };
     static int clampIndex(int index, int size) { return Math.max(0, Math.min(index,size-1)); }
     static int accentIndex(String tag) {
@@ -23,5 +24,6 @@ final class StudioConfig {
     static Locale locale(String tag) { return Locale.forLanguageTag(ACCENTS[accentIndex(tag)]); }
     static boolean mediaCapture(int route) { return route==1 || route==3 || route==5; }
     static boolean audioOutput(int route, boolean monitor) { return monitor || mediaCapture(route); }
-    static boolean directAvailable() { return false; }
+    static boolean remote(int route) { return route==2 || route==6; }
+    static boolean directAvailable() { return true; }
 }
