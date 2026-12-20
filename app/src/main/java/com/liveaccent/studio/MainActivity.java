@@ -30,7 +30,7 @@ public class MainActivity extends ComponentActivity implements VoiceEngine.Liste
     VoiceEngine engine;
     TextView status, hint, accentLabel, detail, latency, count, routeText, cameraState, cameraPlaceholder, cameraButton, flipButton, frameButton, startButton, previewButton;
     EditText transcript;
-    TextView outputText,outputCredit,queueText,prepareButton,continuousButton,qrButton,creatorButton,creatorState,creatorStart,creatorCaption,cameraMeta;
+    TextView outputText,outputCredit,queueText,prepareButton,continuousButton,qrButton,creatorButton,creatorState,creatorStart,creatorVerify,creatorCaption,cameraMeta;
     FrameLayout host,creator;
     ScrollView homeScroll;
     boolean hd=true,subtitles=false;
@@ -55,6 +55,10 @@ public class MainActivity extends ComponentActivity implements VoiceEngine.Liste
     String connectionError="";
     long pcTestDeadline;
     boolean screenAudioArmed,returnFromTikTok;
+    boolean screenSamplePlayed,screenSampleConfirmed,screenMicReady,screenSpeechPlayed;
+    ScreenMicProbe screenMicProbe;
+    String screenDiagnostic="";
+    final java.util.concurrent.ExecutorService micChecks=java.util.concurrent.Executors.newSingleThreadExecutor();
     int pcTestSequence;
     final android.os.Handler ui=new android.os.Handler(android.os.Looper.getMainLooper());
     final java.util.concurrent.ExecutorService delivery=java.util.concurrent.Executors.newSingleThreadExecutor();
@@ -282,8 +286,11 @@ public class MainActivity extends ComponentActivity implements VoiceEngine.Liste
         if(lan!=null&&pcTestSequence>0&&lan.pcPlayed()==pcTestSequence)pcTestCompleted=true;
         s.pcTestPlayed=pcTestCompleted;s.pcTestPending=pcTestSequence>0&&!pcTestCompleted&&android.os.SystemClock.elapsedRealtime()<pcTestDeadline&&(engine.testOnly||lan!=null&&lan.cursor()>=pcTestSequence&&lan.pcQueueSize()>0);
         s.sharing=shareCamera;s.cameraFrames=shareCamera&&lan!=null&&lan.videoReceiverOnline()&&"active".equals(lan.frameState());
-        s.studioConfirmed=studioConfirmed;s.screenArmed=screenAudioArmed;s.listenerOnline=lan!=null&&lan.listenerOnline();
-        s.speaking=engine.active&&!engine.testOnly;s.generated=s.speaking&&engine.phrases>0;s.viewerConfirmed=viewerConfirmed;
+        s.studioConfirmed=studioConfirmed;s.screenArmed=screenAudioArmed;
+        s.phonePermissions=phonePermissions();s.tiktokReturned=navigationReturned;
+        s.screenSamplePlayed=screenSamplePlayed;s.screenSamplePending=engine.testOnly&&engine.route==1;
+        s.screenSampleConfirmed=screenSampleConfirmed;s.screenMicReady=screenMicReady;s.screenMicPending=screenMicProbe!=null;s.listenerOnline=lan!=null&&lan.listenerOnline();
+        s.speaking=engine.active&&!engine.testOnly;s.generated=s.speaking&&(engine.route==1?screenSpeechPlayed:engine.phrases>0);s.viewerConfirmed=viewerConfirmed;
         return s;
     }
     void focusLive(){if(creator!=null)exitCreator();refreshLiveFlow();homeScroll.post(()->homeScroll.smoothScrollTo(0,liveCard.getTop()));}
@@ -310,12 +317,19 @@ public class MainActivity extends ComponentActivity implements VoiceEngine.Liste
             case SHARE_CAMERA:label="Share Samsung camera";copy="The PC acknowledged AI playback. Enable your phone camera for LIVE Studio.";break;
             case WAIT_CAMERA:label="Waiting for PC camera window…";copy="Open Phone Camera in the PC bridge. Add LiveAccent Phone Camera as a Window Capture in LIVE Studio.";enabled=false;break;
             case CONFIRM_STUDIO:label="Confirm LIVE Studio setup";copy="Phone camera frames and AI playback have reached the PC. Verify the actual LIVE Studio preview and audio sources.";break;
-            case OPEN_TIKTOK:label=navigationReturned?"Confirm TikTok settings":"Open TikTok LIVE setup";copy=navigationReturned?"Check active Mobile Gaming screen share, device audio ON and physical microphone OFF.":"Open TikTok → Create → LIVE → Mobile Gaming. Select Mobile Gaming yourself; the app does not access TikTok’s screen or start your broadcast. Native microphone replacement is not supported.";break;
+            case PHONE_PERMISSIONS:label="Approve camera & microphone";copy="Grant LiveAccent camera and microphone access now, before opening TikTok. Screen sharing is granted separately to TikTok.";break;
+            case OPEN_TIKTOK:label="Open TikTok Mobile Gaming";copy="TikTok → Create (+) → LIVE → Mobile Gaming. Select full-device screen sharing if offered. After starting your test, return to LiveAccent using Recent apps. TikTok controls this selection.";break;
+            case CONFIRM_TIKTOK:label="Confirm screen & audio settings";copy="Check TikTok screen share is active, device audio ON and original microphone OFF. LiveAccent cannot read these controls.";break;
+            case SCREEN_SAMPLE:label="Play AI-only broadcast sample";copy="Send a generated male voice sample as device media audio. LiveAccent does not open the microphone for this sample.";break;
+            case WAIT_SCREEN_SAMPLE:label="Playing AI sample…";copy="Ask a trusted viewer to listen. Wait until the voice sample finishes.";enabled=false;break;
+            case CONFIRM_SCREEN_SAMPLE:label="Confirm AI sample reached viewer";copy="Only continue if your separate viewer heard the sample. If silent, return to TikTok settings and check device audio.";break;
+            case CHECK_SCREEN_MIC:label="Check microphone · speak for 3 sec";copy="Say a few words after tapping. LiveAccent measures local microphone input without storing or playing it. If Android mutes the input, the test will stop.";break;
+            case WAIT_SCREEN_MIC:label="Checking microphone…";copy="Speak normally now. The microphone diagnostic is local only.";enabled=false;break;
             case START_PRIVATE:label="Create private test link";copy="Connect a second device to the same trusted Wi-Fi. This is a private audio test, not TikTok LIVE.";break;
             case WAIT_LISTENER:label="Waiting for listener…";copy="Open the link on the second device and tap Start listening.";enabled=false;break;
             case ENTER_KEY:label="Enter authorized stream key";copy="Only use an authorized RTMP/RTMPS endpoint. Connecting may begin sending camera video and AI audio.";break;
             case CONNECTING:label="Connecting…";copy="Wait while the connection starts or closes.";enabled=false;break;
-            case START_SPEAKING:label="Start speaking · test";copy=s.route==1?"Settings confirmed by you, not detected. Speak and ask your listener to verify only generated audio.":"Setup checks are ready. Speak naturally; ask your listener to verify the actual output.";break;
+            case START_SPEAKING:label=s.route==1?"Open camera & start test":"Start speaking · test";copy=s.route==1?"Open the clean camera studio, then tap Start speaking. Verify actual transformed speech and no original voice with your viewer.":"Setup checks are ready. Speak naturally; ask your listener to verify the actual output.";break;
             case SPEAK_MORE:label="Waiting for generated speech…";copy="Speak naturally and pause briefly. No listener confirmation yet.";enabled=false;break;
             case VERIFY_LISTENER:label="Confirm listener heard AI only";copy="Ask a trusted listener to confirm the transformed voice and no original speech. This is a manual check.";break;
             case VERIFIED:label="Listener confirmed · keep speaking";copy="You confirmed the listener test. Continue speaking or end the test below.";enabled=false;break;
@@ -325,7 +339,10 @@ public class MainActivity extends ComponentActivity implements VoiceEngine.Liste
                 "PC connected · "+(lan.pocketMode()?"Expressive male voice":"Phone-generated voice")+"\n"+(s.pcTestPlayed?"✓ Sample played":"○ Sample not confirmed")+"   "+(s.cameraFrames?"✓ Camera frames":"○ Camera not confirmed");
         }else if(s.route==6&&lan!=null)diagnostic=lan.url();
         else if(s.route==2&&s.connected)diagnostic="Stream server connected. Viewer playback is not automatically verified.";
-        else if(s.route==1&&s.screenArmed)diagnostic="✓ Mobile Gaming, media audio and mic mute confirmed by you.";
+        else if(s.route==1){
+            diagnostic=(s.phonePermissions?"✓ Camera & mic permission":"○ Camera & mic permission")+"\n"+(s.screenArmed?"✓ TikTok settings confirmed by you":"○ TikTok settings")+"\n"+(s.screenSampleConfirmed?"✓ Viewer heard AI sample":s.screenSamplePlayed?"○ AI sample played; awaiting viewer":"○ AI sample")+"\n"+(s.screenMicReady?"✓ Local microphone signal":"○ Local microphone test");
+            if(!screenDiagnostic.isEmpty())diagnostic+="\n"+screenDiagnostic;
+        }
         if(step==LiveSetupFlow.Step.PREPARING||step==LiveSetupFlow.Step.PREPARE_VOICE||step==LiveSetupFlow.Step.PREPARE_ASR||step==LiveSetupFlow.Step.PREPARE_LANGUAGES||step==LiveSetupFlow.Step.CONFIRM_MALE){
             String detail=hint.getText().toString();if(!detail.isEmpty())diagnostic+=(diagnostic.isEmpty()?"":"\n")+status.getText()+" • "+detail;
         }
@@ -337,6 +354,7 @@ public class MainActivity extends ComponentActivity implements VoiceEngine.Liste
         endLiveButton.setVisibility(active?View.VISIBLE:View.GONE);endLiveButton.setEnabled(!releasing);
         copyLink.setVisibility(s.route==6&&lan!=null?View.VISIBLE:View.GONE);qrButton.setVisibility(s.route==6&&lan!=null?View.VISIBLE:View.GONE);
         String badge=s.viewerConfirmed&&s.speaking?"LISTENER CONFIRMED":s.speaking?"TEST SPEECH":s.route==1&&s.screenArmed?"SETTINGS CONFIRMED":s.connecting?"CONNECTING":s.connected?"CONNECTED":s.hasReceiver?"WAITING":"NOT CONNECTED";
+        if(creatorVerify!=null)creatorVerify.setVisibility(step==LiveSetupFlow.Step.VERIFY_LISTENER?View.VISIBLE:View.GONE);
         liveBadge.setText(badge);liveBadge.setTextColor(s.viewerConfirmed&&s.speaking?CYAN:s.connected||s.speaking||s.screenArmed?VIOLET:PINK);
     }
     void setLive(String badge,int color,String info){
@@ -344,7 +362,7 @@ public class MainActivity extends ComponentActivity implements VoiceEngine.Liste
     }
     void endLiveFlow(){
         if(engine.running())engine.stop();boolean wasScreen=screenAudioArmed||navigationReturned;
-        screenAudioArmed=false;navigationReturned=false;viewerConfirmed=false;studioConfirmed=false;pcTestCompleted=false;pcTestSequence=0;
+        resetScreenChecks();screenAudioArmed=false;navigationReturned=false;viewerConfirmed=false;studioConfirmed=false;pcTestCompleted=false;pcTestSequence=0;
         stopRemote();refreshLiveFlow();
         if(wasScreen)Toast.makeText(this,"LiveAccent stopped. End TikTok screen share separately in TikTok.",Toast.LENGTH_LONG).show();
     }
@@ -361,9 +379,17 @@ public class MainActivity extends ComponentActivity implements VoiceEngine.Liste
             case SEND_PC_TEST:sendPcTest();break;
             case SHARE_CAMERA:toggleCameraShare();break;
             case CONFIRM_STUDIO:confirmStudio();break;
-            case OPEN_TIKTOK:if(navigationReturned)screenChecklist();else openTikTok(true);break;
+            case PHONE_PERMISSIONS:requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO,Manifest.permission.CAMERA},16);break;
+            case OPEN_TIKTOK:openTikTok(true);break;
+            case CONFIRM_TIKTOK:screenChecklist();break;
+            case SCREEN_SAMPLE:
+                String sample="en".equals(StudioConfig.language(engine.input))?"This is LiveAccent. This is the AI voice broadcast test.":transcript.getText().toString();
+                if(sample.trim().isEmpty()){Toast.makeText(this,"Enter a sample in your spoken language in the transcript box.",Toast.LENGTH_LONG).show();break;}
+                screenSamplePlayed=false;screenSampleConfirmed=false;screenDiagnostic="";engine.sendTest(sample);refreshLiveFlow();break;
+            case CONFIRM_SCREEN_SAMPLE:confirmScreenSample();break;
+            case CHECK_SCREEN_MIC:checkScreenMic();break;
             case ENTER_KEY:if(checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED)requestPermissions(new String[]{Manifest.permission.CAMERA},13);else directDialog();break;
-            case START_SPEAKING:toggleSpeaking();break;
+            case START_SPEAKING:if(engine.route==1)openCreator();else toggleSpeaking();break;
             case VERIFY_LISTENER:confirmListener();break;
             default:break;
         }
@@ -523,12 +549,13 @@ public class MainActivity extends ComponentActivity implements VoiceEngine.Liste
         creatorCaption=text("",18,WHITE,true);creatorCaption.setGravity(Gravity.CENTER);creatorCaption.setVisibility(subtitles?View.VISIBLE:View.GONE);full(bottom,creatorCaption);
         creatorState=text(status.getText().toString(),14,CYAN,true);creatorState.setGravity(Gravity.CENTER);full(bottom,creatorState);gap(bottom,8);
         creatorStart=action("Start speaking",WHITE,BLUE,()->toggleSpeaking());full(bottom,creatorStart);
+        creatorVerify=action("Confirm viewer hears AI only",CYAN,0xff202744,()->confirmListener());creatorVerify.setVisibility(View.GONE);full(bottom,creatorVerify);
         creator.addView(bottom,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));
         homeScroll.setVisibility(View.GONE);host.addView(creator,new FrameLayout.LayoutParams(-1,-1));bindCamera();changed();
     }
     void exitCreator(){
         if(creator==null)return;
-        closeCamera();creator.removeView(cameraView);host.removeView(creator);creator=null;creatorState=null;creatorStart=null;creatorCaption=null;
+        closeCamera();creator.removeView(cameraView);host.removeView(creator);creator=null;creatorState=null;creatorStart=null;creatorVerify=null;creatorCaption=null;
         cameraFrame.addView(cameraView,0,new FrameLayout.LayoutParams(-1,-1));homeScroll.setVisibility(View.VISIBLE);updateCameraFrame();if(cameraWanted&&resumed)bindCamera();
     }
     void showQr(){
@@ -545,7 +572,7 @@ public class MainActivity extends ComponentActivity implements VoiceEngine.Liste
     }
     void chooseRoute(int route){
         if(remoteActive()){Toast.makeText(this,"End the current connection first",Toast.LENGTH_SHORT).show();return;}
-        if(engine.running())engine.stop();connectionError="";screenAudioArmed=false;navigationReturned=false;viewerConfirmed=false;studioConfirmed=false;pcTestCompleted=false;pcTestSequence=0;
+        if(engine.running())engine.stop();connectionError="";resetScreenChecks();screenAudioArmed=false;navigationReturned=false;viewerConfirmed=false;studioConfirmed=false;pcTestCompleted=false;pcTestSequence=0;
         engine.route=route;engine.monitor=!StudioConfig.remote(route);engine.repeat=true;
         prefs.edit().putInt("route",route).putBoolean("monitor",engine.monitor).putBoolean("repeat",true).apply();refreshConfig();focusLive();
     }
@@ -560,6 +587,31 @@ public class MainActivity extends ComponentActivity implements VoiceEngine.Liste
         for(int i=0;i<routes.length;i++){final int route=routes[i];LinearLayout option=column();option.setPadding(dp(12),dp(10),dp(12),dp(10));option.setBackground(shape(0xff202a42,13,BORDER));full(option,text(labels[i],15,CYAN,true));gap(option,3);full(option,text(descriptions[i],12,WHITE,false));option.setClickable(true);option.setFocusable(true);option.setContentDescription(labels[i]+". "+descriptions[i]);option.setOnClickListener(v->{dialog.dismiss();chooseRoute(route);});full(box,option);gap(box,7);}
         dialog.show();
     }
+    boolean phonePermissions(){return checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED&&checkSelfPermission(Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED;}
+    void resetScreenChecks(){
+        if(screenMicProbe!=null){screenMicProbe.cancel();screenMicProbe=null;}
+        screenSamplePlayed=false;screenSampleConfirmed=false;screenMicReady=false;screenSpeechPlayed=false;screenDiagnostic="";
+    }
+    void confirmScreenSample(){
+        new android.app.AlertDialog.Builder(this).setTitle("Did the viewer hear the generated sample?")
+            .setMessage("Ask someone listening to your actual TikTok test. A sound from this phone alone does not prove TikTok captures device audio.")
+            .setNegativeButton("No / not tested",(a,b)->{resetScreenChecks();screenAudioArmed=false;navigationReturned=false;refreshLiveFlow();})
+            .setPositiveButton("Yes, viewer heard it",(a,b)->{if(screenAudioArmed&&screenSamplePlayed){screenSampleConfirmed=true;refreshLiveFlow();}}).show();
+    }
+    void checkScreenMic(){
+        if(!resumed||!phonePermissions()||!screenAudioArmed||!screenSampleConfirmed||engine.running()||screenMicProbe!=null)return;
+        ScreenMicProbe probe=new ScreenMicProbe();screenMicProbe=probe;screenDiagnostic="Speak now for three seconds.";refreshLiveFlow();
+        micChecks.execute(()->{ScreenMicProbe.Result result=probe.run();ui.post(()->{
+            if(destroyed||screenMicProbe!=probe)return;
+            screenMicProbe=null;screenMicReady=result==ScreenMicProbe.Result.SIGNAL;
+            screenDiagnostic=screenMicReady?"Input signal detected. This does not prove TikTok muted its microphone.":result==ScreenMicProbe.Result.SILENCED?"Android is silencing LiveAccent’s microphone. Stop TikTok mic capture if supported; retry or use PC-assisted LIVE.":result==ScreenMicProbe.Result.QUIET?"No clear microphone signal. Speak louder and retry. If TikTok owns the mic, use PC-assisted LIVE.":"Microphone not available. Check permissions, TikTok mic and Android microphone access.";
+            refreshLiveFlow();
+        });});
+    }
+    @Override public void mediaPlaybackCompleted(boolean sample){
+        if(destroyed||!screenAudioArmed||engine.route!=1)return;
+        if(sample)screenSamplePlayed=true;else screenSpeechPlayed=true;refreshLiveFlow();
+    }
     void screenChecklist(){
         if(engine.running())engine.stop();
         LinearLayout box=column();box.setPadding(dp(18),dp(8),dp(18),dp(12));
@@ -568,22 +620,23 @@ public class MainActivity extends ComponentActivity implements VoiceEngine.Liste
         full(box,gaming);full(box,media);full(box,muted);
         full(box,text("These settings are manually confirmed, not detected by LiveAccent. Verify from another device before going public; otherwise use the PC bridge.",12,MUTED,false));
         android.app.AlertDialog d=new android.app.AlertDialog.Builder(this).setTitle("Screen-share audio check").setView(box).setNegativeButton("Cancel",null).setNeutralButton("Open TikTok",(a,b)->openTikTok(true)).setPositiveButton("Arm test",null).create();
-        d.show();d.getButton(-1).setOnClickListener(v->{if(!gaming.isChecked()||!media.isChecked()||!muted.isChecked()){Toast.makeText(this,"Confirm screen sharing and both audio settings",Toast.LENGTH_SHORT).show();return;}screenAudioArmed=true;navigationReturned=false;viewerConfirmed=false;d.dismiss();refreshLiveFlow();focusLive();});
+        d.show();d.getButton(-1).setOnClickListener(v->{if(!gaming.isChecked()||!media.isChecked()||!muted.isChecked()){Toast.makeText(this,"Confirm screen sharing and both audio settings",Toast.LENGTH_SHORT).show();return;}resetScreenChecks();screenAudioArmed=true;navigationReturned=false;viewerConfirmed=false;d.dismiss();refreshLiveFlow();focusLive();});
     }
     void openTikTok(boolean resumeChecklist){
         if(!resumeChecklist){launchTikTok(false);return;}
+        if(!phonePermissions()){refreshLiveFlow();return;}
         new android.app.AlertDialog.Builder(this).setTitle("Mobile Gaming LIVE setup")
-            .setMessage("In TikTok, tap Create (+), select LIVE, then Mobile Gaming if available. Enable device audio and mute TikTok’s microphone. Start your own test, then return here to confirm the settings. LiveAccent opens TikTok without reading or controlling its screen.")
+            .setMessage("In TikTok, tap Create (+) → LIVE → Mobile Gaming. Select full-device screen sharing if offered. Enable device audio and mute TikTok’s microphone. Start your test yourself, then return to LiveAccent via Recent apps. If TikTok only offers specific apps or games and LiveAccent is not listed, this route may not work. LiveAccent cannot change TikTok’s controls.")
             .setPositiveButton("Open TikTok",(a,b)->launchTikTok(true)).setNegativeButton("Cancel",null).show();
     }
     void launchTikTok(boolean resumeChecklist){
         for(String pkg:new String[]{"com.zhiliaoapp.musically","com.ss.android.ugc.trill"}){
             android.content.Intent i=getPackageManager().getLaunchIntentForPackage(pkg);
             if(i!=null)try{
-                returnFromTikTok=resumeChecklist;startActivity(i);return;
+                if(resumeChecklist){resetScreenChecks();screenAudioArmed=false;navigationReturned=false;}returnFromTikTok=resumeChecklist;startActivity(i);return;
             }catch(android.content.ActivityNotFoundException|SecurityException ignored){returnFromTikTok=false;}
         }
-        Toast.makeText(this,"TikTok app not found. Install or open TikTok manually.",Toast.LENGTH_LONG).show();
+        screenDiagnostic="TikTok app not found. Install or open TikTok manually.";refreshLiveFlow();Toast.makeText(this,screenDiagnostic,Toast.LENGTH_LONG).show();
     }
     void showGuide(){
         if(engine==null)return;
@@ -642,7 +695,7 @@ public class MainActivity extends ComponentActivity implements VoiceEngine.Liste
             int v=voices.getSelectedItemPosition();String id=v>=0&&v<ids.size()?ids.get(v):"";String selectedAccent=StudioConfig.ACCENTS[accent.getSelectedItemPosition()];
             prefs.edit().putString("input",StudioConfig.ACCENTS[input.getSelectedItemPosition()]).putString("accent",StudioConfig.ACCENTS[accent.getSelectedItemPosition()]).putString("voice",id).putString("maleConfirmed",maleConfirm.isChecked()&&!id.isEmpty()?selectedAccent+"|"+id:"")
                 .putFloat("speed",speeds[speed.getSelectedItemPosition()]).putFloat("pitch",pitches[pitch.getSelectedItemPosition()]).putInt("route",route.getSelectedItemPosition()).putBoolean("offline",offline.isChecked()).putBoolean("continuousAsr",continuous.isChecked()).putBoolean("monitor",monitor.isChecked()).putBoolean("repeat",repeat.isChecked()).putBoolean("hideTranscript",hide.isChecked()).putBoolean("fit",fitMode.isChecked()).putBoolean("hd",highQuality.isChecked()).putBoolean("fast",fastMode.isChecked()).putBoolean("segmented",segmentMode.isChecked()).putBoolean("subtitles",caption.isChecked()).apply();
-            screenAudioArmed=false;navigationReturned=false;viewerConfirmed=false;studioConfirmed=false;pcTestCompleted=false;pcTestSequence=0;fit=fitMode.isChecked();hd=highQuality.isChecked();subtitles=caption.isChecked();cameraView.setScaleType(fit?PreviewView.ScaleType.FIT_CENTER:PreviewView.ScaleType.FILL_CENTER);frameButton.setText(fit?"Fit":"Fill");applyPrefs();refreshConfig();settings.dismiss();if(cameraWanted)bindCamera();
+            resetScreenChecks();screenAudioArmed=false;navigationReturned=false;viewerConfirmed=false;studioConfirmed=false;pcTestCompleted=false;pcTestSequence=0;fit=fitMode.isChecked();hd=highQuality.isChecked();subtitles=caption.isChecked();cameraView.setScaleType(fit?PreviewView.ScaleType.FIT_CENTER:PreviewView.ScaleType.FILL_CENTER);frameButton.setText(fit?"Fit":"Fill");applyPrefs();refreshConfig();settings.dismiss();if(cameraWanted)bindCamera();
         });primaryBackground(save,false);full(box,save);settings.show();if(settings.getWindow()!=null){settings.getWindow().setLayout(-1,-1);settings.getWindow().setStatusBarColor(BG);settings.getWindow().setNavigationBarColor(BG);}
     }
     @Override public void status(String title,String copy){if(destroyed)return;status.setText(title);if(creatorState!=null)creatorState.setText(title);if(!copy.isEmpty())hint.setText(copy);if(engine!=null&&(engine.neural.loading||engine.streaming.loading||engine.preparing))refreshLiveFlow();}
@@ -651,7 +704,7 @@ public class MainActivity extends ComponentActivity implements VoiceEngine.Liste
     @Override public void queue(int pending,boolean listening){if(destroyed)return;queueText.setText((listening?"Mic listening":"Mic idle")+" • "+pending+" in pipeline");}
     @Override public void flushRemote(){synchronized(audioLock){audioGeneration++;LanAudioServer a=lan;if(a!=null)a.clear();if(broadcast!=null)broadcast.clearAudio();}}
     @Override public void meter(float v){if(!destroyed)wave.setLevel(v);}
-    @Override public void metrics(long ms,int phrases){if(destroyed)return;latency.setText(ms<0?"Voice prep —":"Voice prep "+ms+" ms");count.setText(phrases+" phrases");if(phrases==0)viewerConfirmed=false;refreshLiveFlow();}
+    @Override public void metrics(long ms,int phrases){if(destroyed)return;latency.setText(ms<0?"Voice prep —":"Voice prep "+ms+" ms");count.setText(phrases+" phrases");if(phrases==0){viewerConfirmed=false;screenSpeechPlayed=false;}refreshLiveFlow();}
     @Override public void changed(){
         if(destroyed||engine==null)return;
         boolean running=engine.running(),male=engine.neuralMode()&&!engine.ready&&!pcVoiceReady(),needs=engine.needsTranslation()&&!engine.languageReady();
@@ -665,10 +718,10 @@ public class MainActivity extends ComponentActivity implements VoiceEngine.Liste
         continuousButton.setVisibility(!guided&&engine.continuousMode()&&!engine.streaming.ready?View.VISIBLE:View.GONE);continuousButton.setEnabled(!running&&!engine.streaming.loading);continuousButton.setText(engine.streaming.loading?"Preparing continuous English…":engine.streaming.installed()?"Load installed speech model":"Prepare continuous English · 74 MB");
         previewButton.setEnabled(!running&&engine.ready&&!engine.preparing);previewButton.setAlpha(previewButton.isEnabled()?1f:.55f);refreshLiveFlow();
     }
-    @Override public void onRequestPermissionsResult(int r,String[] p,int[] g){super.onRequestPermissionsResult(r,p,g);if(g.length==0||g[0]!=PackageManager.PERMISSION_GRANTED){if(r==11)status("Microphone permission denied","Enable microphone in Android app permissions.");if(r==12||r==13||r==14||r==15)cameraState.setText("PERMISSION DENIED");return;}if(r==11){if(remoteReady()&&LiveSetupFlow.canStart(flowState()))engine.start();else focusLive();}if(r==15)startCameraShare();if(r==13&&LiveSetupFlow.next(flowState())==LiveSetupFlow.Step.ENTER_KEY)directDialog();if(r==14)openCreator();if(r==12){cameraWanted=true;updateCameraFrame();bindCamera();}}
+    @Override public void onRequestPermissionsResult(int r,String[] p,int[] g){super.onRequestPermissionsResult(r,p,g);if(r==16){if(!phonePermissions())screenDiagnostic="Camera and microphone permissions are required. You can grant them in Android Settings → Apps → LiveAccent → Permissions.";refreshLiveFlow();return;}if(g.length==0||g[0]!=PackageManager.PERMISSION_GRANTED){if(r==11)status("Microphone permission denied","Enable microphone in Android app permissions.");if(r==12||r==13||r==14||r==15)cameraState.setText("PERMISSION DENIED");return;}if(r==11){if(remoteReady()&&LiveSetupFlow.canStart(flowState()))engine.start();else focusLive();}if(r==15)startCameraShare();if(r==13&&LiveSetupFlow.next(flowState())==LiveSetupFlow.Step.ENTER_KEY)directDialog();if(r==14)openCreator();if(r==12){cameraWanted=true;updateCameraFrame();bindCamera();}}
     @Override protected void onResume(){super.onResume();resumed=true;if(cameraWanted)bindCamera();if(returnFromTikTok){returnFromTikTok=false;navigationReturned=true;ui.post(()->{if(resumed&&!destroyed&&engine.route==1){refreshLiveFlow();focusLive();screenChecklist();}});}refreshLiveFlow();}
-    @Override protected void onStop(){resumed=false;screenAudioArmed=false;viewerConfirmed=false;if(creator!=null)exitCreator();stopRemote();closeCamera();if(engine!=null&&(engine.running()||engine.preparing))engine.stop();super.onStop();}
-    @Override protected void onDestroy(){destroyed=true;stopRemote();ui.removeCallbacksAndMessages(null);broadcast.close();delivery.shutdownNow();closeCamera();cameraAnalysis.shutdownNow();if(engine!=null)engine.close();super.onDestroy();}
+    @Override protected void onStop(){resumed=false;resetScreenChecks();screenAudioArmed=false;viewerConfirmed=false;if(creator!=null)exitCreator();stopRemote();closeCamera();if(engine!=null&&(engine.running()||engine.preparing))engine.stop();super.onStop();}
+    @Override protected void onDestroy(){destroyed=true;stopRemote();ui.removeCallbacksAndMessages(null);broadcast.close();delivery.shutdownNow();closeCamera();cameraAnalysis.shutdownNow();resetScreenChecks();micChecks.shutdownNow();if(engine!=null)engine.close();super.onDestroy();}
     final class WaveView extends View {
         final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);final float[] values=new float[44];
         WaveView(){super(MainActivity.this);setContentDescription("Microphone input level");}

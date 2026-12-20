@@ -26,6 +26,7 @@ final class VoiceEngine {
         void meter(float level);
         void metrics(long latencyMs,int phrases);
         void changed();
+        void mediaPlaybackCompleted(boolean sample);
         void queue(int pending,boolean listening);
         void deliver(File wav,java.util.function.Consumer<Boolean> result);
         void flushRemote();
@@ -240,7 +241,7 @@ final class VoiceEngine {
         pcSession=false;pending.offer(text,SystemClock.elapsedRealtime());pump();
     }
     void sendTest(String text){
-        if(closed||running()||!liveVoiceReady()||!maleReady()||!languageReady()||!StudioConfig.remote(route))return;
+        if(closed||running()||!liveVoiceReady()||!maleReady()||!languageReady()||!(StudioConfig.remote(route)||route==1))return;
         if(text.trim().isEmpty())text=StudioConfig.language(input).equals("en")?"This is LiveAccent. This is the generated male voice test.": "";
         if(text.isEmpty()){listener.status("Type a test phrase","Enter sample words in the source-language transcript.");return;}
         epoch++;pcSession=route==7&&listener.pcVoiceReady();active=true;testOnly=true;phrases=0;pending.offer(text,SystemClock.elapsedRealtime());pump();
@@ -300,7 +301,7 @@ final class VoiceEngine {
             if(Build.VERSION.SDK_INT>=29)attrs.setAllowedCapturePolicy(active&&StudioConfig.mediaCapture(route)?AudioAttributes.ALLOW_CAPTURE_BY_ALL:AudioAttributes.ALLOW_CAPTURE_BY_NONE);
             p.setAudioAttributes(attrs.build());p.setDataSource(rendered.getAbsolutePath());
             p.setOnPreparedListener(x->{if(closed||player!=x||!busy)return;listener.metrics(SystemClock.elapsedRealtime()-phraseEnd,phrases);listener.status("AI voice playing","Listen to the transformed audio.");x.start();});
-            p.setOnCompletionListener(x->{if(player==x){releasePlayer();finishPhrase();}});
+            p.setOnCompletionListener(x->{if(player==x){if(active&&route==1)listener.mediaPlaybackCompleted(testOnly);releasePlayer();finishPhrase();}});
             p.setOnErrorListener((x,w,e)->{if(player==x)fail("Audio playback failed","Select another voice or audio output.");return true;});
             p.prepareAsync();
         }catch(Exception e){fail("Audio preview unavailable","Try another installed voice.");}
@@ -314,7 +315,7 @@ final class VoiceEngine {
     }
     void finishSessionIfIdle(){
         if(hasPending())return;
-        if(active&&testOnly){active=false;testOnly=false;listener.status("AI test sent","Check the PC meter and listen on a second device.");}
+        if(active&&testOnly){active=false;testOnly=false;listener.status("AI test finished",route==1?"Ask the remote listener if the AI sample arrived.":"Check the PC meter and listen on a second device.");}
         else if(active&&repeat){if(!listening){listener.status("Ready for next phrase","Wait for listening before speaking.");scheduleListen(fastMode()?100:220);}}
         else{active=false;listener.status("Ready to speak","Preview the AI voice or start speaking again.");}
         notifyState();

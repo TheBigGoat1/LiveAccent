@@ -8,8 +8,28 @@ public class LiveSetupFlowTest {
     private State state(int route){State s=new State();s.route=route;return s;}
     private void readyVoice(State s){s.voiceReady=true;s.maleReady=true;s.languageReady=true;}
     @Test public void localPreviewStartsWithoutBroadcast(){State s=state(0);assertEquals(Step.CHOOSE,next(s));assertTrue(canStart(s));}
-    @Test public void phoneSetupPreparesVoiceBeforeTikTok(){State s=state(1);assertEquals(Step.PREPARE_VOICE,next(s));assertFalse(canStart(s));readyVoice(s);assertEquals(Step.OPEN_TIKTOK,next(s));assertFalse(canStart(s));s.screenArmed=true;assertEquals(Step.START_SPEAKING,next(s));assertTrue(canStart(s));}
-    @Test public void phoneTestRequiresActualGeneratedSpeech(){State s=state(1);readyVoice(s);s.screenArmed=true;s.speaking=true;assertEquals(Step.SPEAK_MORE,next(s));s.generated=true;assertEquals(Step.VERIFY_LISTENER,next(s));s.viewerConfirmed=true;assertEquals(Step.VERIFIED,next(s));s.screenArmed=false;assertEquals(Step.OPEN_TIKTOK,next(s));}
+    @Test public void phoneSetupPreparesVoiceAndPermissionsBeforeTikTok(){
+        State s=state(1);assertEquals(Step.PREPARE_VOICE,next(s));assertFalse(canStart(s));
+        readyVoice(s);assertEquals(Step.PHONE_PERMISSIONS,next(s));s.phonePermissions=true;
+        assertEquals(Step.OPEN_TIKTOK,next(s));s.tiktokReturned=true;
+        assertEquals(Step.CONFIRM_TIKTOK,next(s));assertFalse(canStart(s));
+        s.screenArmed=true;assertEquals(Step.SCREEN_SAMPLE,next(s));s.screenSamplePending=true;
+        assertEquals(Step.WAIT_SCREEN_SAMPLE,next(s));s.screenSamplePlayed=true;s.screenSamplePending=false;
+        assertEquals(Step.CONFIRM_SCREEN_SAMPLE,next(s));s.screenSampleConfirmed=true;
+        assertEquals(Step.CHECK_SCREEN_MIC,next(s));assertFalse(canStart(s));
+        s.screenMicPending=true;assertEquals(Step.WAIT_SCREEN_MIC,next(s));
+        s.screenMicReady=true;s.screenMicPending=false;
+        assertEquals(Step.START_SPEAKING,next(s));assertTrue(canStart(s));
+    }
+    private State readyPhone(){State s=state(1);readyVoice(s);s.phonePermissions=s.screenArmed=s.screenSamplePlayed=s.screenSampleConfirmed=s.screenMicReady=true;return s;}
+    @Test public void phoneTestRequiresActualGeneratedSpeech(){
+        State s=readyPhone();s.speaking=true;assertEquals(Step.SPEAK_MORE,next(s));
+        s.generated=true;assertEquals(Step.VERIFY_LISTENER,next(s));s.viewerConfirmed=true;
+        assertEquals(Step.VERIFIED,next(s));s.screenArmed=false;assertEquals(Step.OPEN_TIKTOK,next(s));
+    }
+    @Test public void permissionRevokedCannotStart(){State s=readyPhone();s.phonePermissions=false;assertEquals(Step.PHONE_PERMISSIONS,next(s));assertFalse(canStart(s));}
+    @Test public void samplePlaybackDoesNotProveViewerReceivedIt(){State s=readyPhone();s.screenSampleConfirmed=false;assertEquals(Step.CONFIRM_SCREEN_SAMPLE,next(s));assertFalse(canStart(s));}
+    @Test public void failedMicrophoneProbeCannotStart(){State s=readyPhone();s.screenMicReady=false;assertEquals(Step.CHECK_SCREEN_MIC,next(s));assertFalse(canStart(s));}
     @Test public void pcPairBeforePhoneVoiceDownload(){State s=state(7);assertEquals(Step.START_PAIR,next(s));s.hasReceiver=true;assertEquals(Step.WAIT_PAIR,next(s));s.connected=true;assertEquals(Step.PREPARE_VOICE,next(s));s.pcIncompatible=true;assertEquals(Step.INCOMPATIBLE_PC,next(s));}
     @Test public void pcFullOrderedFlow(){State s=state(7);s.hasReceiver=true;s.connected=true;readyVoice(s);
         assertEquals(Step.SEND_PC_TEST,next(s));assertFalse(canStart(s));
