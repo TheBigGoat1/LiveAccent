@@ -16,6 +16,19 @@ jobs:
         with:
           gradle-version: '8.9'
       - run: gradle :app:testDebugUnitTest :app:assembleDebug --stacktrace
+      - name: Audit APK for sensitive navigation permissions
+        run: |
+          python3 - <<'PY'
+          import zipfile
+          path = "app/build/outputs/apk/debug/app-debug.apk"
+          with zipfile.ZipFile(path) as apk:
+              manifest = apk.read("AndroidManifest.xml")
+              for marker in ["android.permission.BIND_ACCESSIBILITY_SERVICE", "android.accessibilityservice.AccessibilityService", "android.permission.READ_SMS", "android.permission.RECEIVE_SMS", "android.permission.READ_CALL_LOG", "android.permission.REQUEST_INSTALL_PACKAGES", "android.permission.SYSTEM_ALERT_WINDOW"]:
+                  assert marker.encode() not in manifest and marker.encode("utf-16le") not in manifest, marker
+              dex = b"".join(apk.read(n) for n in apk.namelist() if n.endswith(".dex"))
+              assert b"com/liveaccent/studio/TikTokSetupService" not in dex
+              print("Permission audit passed: no accessibility service or listed high-risk permissions")
+          PY
       - name: Validate APK signature
         run: |
           test -s app/build/outputs/apk/debug/app-debug.apk

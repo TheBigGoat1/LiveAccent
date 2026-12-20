@@ -1,4 +1,0 @@
-<resources>
-    <string name="tiktok_navigation_name">LiveAccent TikTok setup assistant</string>
-    <string name="tiktok_navigation_description">Optional navigation for your own TikTok account. After you explicitly start LIVE setup in LiveAccent, the assistant checks visible TikTok control labels for up to 20 seconds and attempts to navigate to Create, LIVE, and Mobile Gaming. It never starts a broadcast, changes audio settings, reads messages or passwords, saves screen content, or sends screen information over the network. Disable this service at any time in Accessibility settings.</string>
-</resources>

@@ -54,7 +54,7 @@ public class MainActivity extends ComponentActivity implements VoiceEngine.Liste
     boolean pcTestCompleted,studioConfirmed,viewerConfirmed,navigationReturned;
     String connectionError="";
     long pcTestDeadline;
-    boolean screenAudioArmed,returnFromTikTok,waitingForTikTokPermission;
+    boolean screenAudioArmed,returnFromTikTok;
     int pcTestSequence;
     final android.os.Handler ui=new android.os.Handler(android.os.Looper.getMainLooper());
     final java.util.concurrent.ExecutorService delivery=java.util.concurrent.Executors.newSingleThreadExecutor();
@@ -175,7 +175,7 @@ public class MainActivity extends ComponentActivity implements VoiceEngine.Liste
         outputCredit=text("Machine Translated by Google",11,MUTED,false);outputCredit.setVisibility(View.GONE);full(transcriptPanel,outputCredit);
         full(root,transcriptPanel);gap(root,12);
 
-        gap(root,15);TextView foot=text("LiveAccent  ·  v1.0.0 RC3",11,MUTED,false);foot.setGravity(Gravity.CENTER);full(root,foot);
+        gap(root,15);TextView foot=text("LiveAccent  ·  v1.0.0 RC4",11,MUTED,false);foot.setGravity(Gravity.CENTER);full(root,foot);
     }
     void refreshConfig(){
         if(engine==null)return;
@@ -310,7 +310,7 @@ public class MainActivity extends ComponentActivity implements VoiceEngine.Liste
             case SHARE_CAMERA:label="Share Samsung camera";copy="The PC acknowledged AI playback. Enable your phone camera for LIVE Studio.";break;
             case WAIT_CAMERA:label="Waiting for PC camera window…";copy="Open Phone Camera in the PC bridge. Add LiveAccent Phone Camera as a Window Capture in LIVE Studio.";enabled=false;break;
             case CONFIRM_STUDIO:label="Confirm LIVE Studio setup";copy="Phone camera frames and AI playback have reached the PC. Verify the actual LIVE Studio preview and audio sources.";break;
-            case OPEN_TIKTOK:label=navigationReturned?"Confirm TikTok settings":"Open TikTok LIVE setup";copy=navigationReturned?"Check active Mobile Gaming screen share, device audio ON and physical microphone OFF.":"Open TikTok → Create → LIVE → Mobile Gaming. Automatic navigation is optional; you start the test yourself. Native microphone replacement is not supported.";break;
+            case OPEN_TIKTOK:label=navigationReturned?"Confirm TikTok settings":"Open TikTok LIVE setup";copy=navigationReturned?"Check active Mobile Gaming screen share, device audio ON and physical microphone OFF.":"Open TikTok → Create → LIVE → Mobile Gaming. Select Mobile Gaming yourself; the app does not access TikTok’s screen or start your broadcast. Native microphone replacement is not supported.";break;
             case START_PRIVATE:label="Create private test link";copy="Connect a second device to the same trusted Wi-Fi. This is a private audio test, not TikTok LIVE.";break;
             case WAIT_LISTENER:label="Waiting for listener…";copy="Open the link on the second device and tap Start listening.";enabled=false;break;
             case ENTER_KEY:label="Enter authorized stream key";copy="Only use an authorized RTMP/RTMPS endpoint. Connecting may begin sending camera video and AI audio.";break;
@@ -564,7 +564,6 @@ public class MainActivity extends ComponentActivity implements VoiceEngine.Liste
         if(engine.running())engine.stop();
         LinearLayout box=column();box.setPadding(dp(18),dp(8),dp(18),dp(12));
         full(box,text("Android cannot replace the TikTok mic. For this test, open Mobile Gaming LIVE in TikTok, enable device sound and mute TikTok's microphone. Return here after starting screen sharing.",14,WHITE,false));
-        String navigation=TikTokSetupService.consumeResult();if(!navigation.isEmpty()){gap(box,8);full(box,text(navigation,13,CYAN,true));}
         Switch gaming=toggle("Mobile Gaming / screen sharing active",false),media=toggle("TikTok device audio enabled",false),muted=toggle("TikTok physical microphone muted",false);
         full(box,gaming);full(box,media);full(box,muted);
         full(box,text("These settings are manually confirmed, not detected by LiveAccent. Verify from another device before going public; otherwise use the PC bridge.",12,MUTED,false));
@@ -572,24 +571,17 @@ public class MainActivity extends ComponentActivity implements VoiceEngine.Liste
         d.show();d.getButton(-1).setOnClickListener(v->{if(!gaming.isChecked()||!media.isChecked()||!muted.isChecked()){Toast.makeText(this,"Confirm screen sharing and both audio settings",Toast.LENGTH_SHORT).show();return;}screenAudioArmed=true;navigationReturned=false;viewerConfirmed=false;d.dismiss();refreshLiveFlow();focusLive();});
     }
     void openTikTok(boolean resumeChecklist){
-        if(!resumeChecklist){launchTikTok(false,false);return;}
-        boolean enabled=TikTokSetupService.available();
+        if(!resumeChecklist){launchTikTok(false);return;}
         new android.app.AlertDialog.Builder(this).setTitle("Mobile Gaming LIVE setup")
-            .setMessage("Automatic navigation attempts + → LIVE → Mobile Gaming in the installed TikTok app. It never starts a broadcast or changes audio settings. You will confirm device audio and mute TikTok's mic.\n\n"+
-              (enabled?"Navigation assistant is enabled. Tap Auto open LIVE setup to use it for this request only.":"Optional permission: the LiveAccent TikTok setup assistant reads visible TikTok control labels for up to 20 seconds to navigate this one request. It does not store or transmit screen information. Android requires you to enable it manually in Accessibility Settings."))
-            .setPositiveButton(enabled?"Auto open LIVE setup":"Enable setup assistant",(a,b)->{
-                if(enabled)launchTikTok(true,true);else try{waitingForTikTokPermission=true;startActivity(new android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS));Toast.makeText(this,"Select LiveAccent TikTok setup assistant, enable it, then return and tap Open TikTok LIVE setup.",Toast.LENGTH_LONG).show();}catch(Exception e){Toast.makeText(this,"Accessibility Settings unavailable; use manual setup.",Toast.LENGTH_LONG).show();}
-            })
-            .setNeutralButton("Open manually",(a,b)->launchTikTok(true,false)).setNegativeButton("Cancel",null).show();
+            .setMessage("In TikTok, tap Create (+), select LIVE, then Mobile Gaming if available. Enable device audio and mute TikTok’s microphone. Start your own test, then return here to confirm the settings. LiveAccent opens TikTok without reading or controlling its screen.")
+            .setPositiveButton("Open TikTok",(a,b)->launchTikTok(true)).setNegativeButton("Cancel",null).show();
     }
-    void launchTikTok(boolean resumeChecklist,boolean automatic){
+    void launchTikTok(boolean resumeChecklist){
         for(String pkg:new String[]{"com.zhiliaoapp.musically","com.ss.android.ugc.trill"}){
             android.content.Intent i=getPackageManager().getLaunchIntentForPackage(pkg);
             if(i!=null)try{
-                TikTokSetupService.clearResult();
-                if(automatic&&!TikTokSetupService.begin(pkg)){Toast.makeText(this,"Assistant unavailable. Use manual setup.",Toast.LENGTH_LONG).show();return;}
                 returnFromTikTok=resumeChecklist;startActivity(i);return;
-            }catch(android.content.ActivityNotFoundException|SecurityException ignored){returnFromTikTok=false;TikTokSetupService.cancelOnReturn();}
+            }catch(android.content.ActivityNotFoundException|SecurityException ignored){returnFromTikTok=false;}
         }
         Toast.makeText(this,"TikTok app not found. Install or open TikTok manually.",Toast.LENGTH_LONG).show();
     }
@@ -674,7 +666,7 @@ public class MainActivity extends ComponentActivity implements VoiceEngine.Liste
         previewButton.setEnabled(!running&&engine.ready&&!engine.preparing);previewButton.setAlpha(previewButton.isEnabled()?1f:.55f);refreshLiveFlow();
     }
     @Override public void onRequestPermissionsResult(int r,String[] p,int[] g){super.onRequestPermissionsResult(r,p,g);if(g.length==0||g[0]!=PackageManager.PERMISSION_GRANTED){if(r==11)status("Microphone permission denied","Enable microphone in Android app permissions.");if(r==12||r==13||r==14||r==15)cameraState.setText("PERMISSION DENIED");return;}if(r==11){if(remoteReady()&&LiveSetupFlow.canStart(flowState()))engine.start();else focusLive();}if(r==15)startCameraShare();if(r==13&&LiveSetupFlow.next(flowState())==LiveSetupFlow.Step.ENTER_KEY)directDialog();if(r==14)openCreator();if(r==12){cameraWanted=true;updateCameraFrame();bindCamera();}}
-    @Override protected void onResume(){super.onResume();resumed=true;if(cameraWanted)bindCamera();if(waitingForTikTokPermission){waitingForTikTokPermission=false;ui.postDelayed(()->{if(resumed&&!destroyed&&engine.route==1&&TikTokSetupService.available())openTikTok(true);},400);}if(returnFromTikTok){returnFromTikTok=false;TikTokSetupService.cancelOnReturn();navigationReturned=true;ui.post(()->{if(resumed&&!destroyed&&engine.route==1){refreshLiveFlow();focusLive();screenChecklist();}});}refreshLiveFlow();}
+    @Override protected void onResume(){super.onResume();resumed=true;if(cameraWanted)bindCamera();if(returnFromTikTok){returnFromTikTok=false;navigationReturned=true;ui.post(()->{if(resumed&&!destroyed&&engine.route==1){refreshLiveFlow();focusLive();screenChecklist();}});}refreshLiveFlow();}
     @Override protected void onStop(){resumed=false;screenAudioArmed=false;viewerConfirmed=false;if(creator!=null)exitCreator();stopRemote();closeCamera();if(engine!=null&&(engine.running()||engine.preparing))engine.stop();super.onStop();}
     @Override protected void onDestroy(){destroyed=true;stopRemote();ui.removeCallbacksAndMessages(null);broadcast.close();delivery.shutdownNow();closeCamera();cameraAnalysis.shutdownNow();if(engine!=null)engine.close();super.onDestroy();}
     final class WaveView extends View {
