@@ -1,2 +1,4 @@
 sounddevice==0.5.3
 pocket-tts==4.0.1
+tokenizers==0.22.2
+torch==2.8.0
