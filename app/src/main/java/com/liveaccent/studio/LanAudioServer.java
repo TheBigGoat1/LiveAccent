@@ -16,6 +16,7 @@ final class LanAudioServer implements AutoCloseable {
     private int bytes,sequence;private volatile boolean closed;
     static final int MAX_FRAME=2*1024*1024;
     private volatile long lastVideoPoll;
+    private long fpsStart;private int fpsCount;private volatile float measuredFps;
     private boolean videoEnabled;private long videoEpoch,frameSequence;private Frame frame;
     private volatile long pcStartDelayMs=-1;private volatile int pcStarted;
     private static final class Frame {final long id,created;final byte[] jpeg;Frame(long id,byte[] jpeg){this.id=id;this.jpeg=jpeg;this.created=System.nanoTime();}}
@@ -47,12 +48,16 @@ final class LanAudioServer implements AutoCloseable {
     boolean videoReceiverOnline(){return lastVideoPoll!=0&&System.nanoTime()-lastVideoPoll<TimeUnit.SECONDS.toNanos(3);}
     synchronized long videoEpoch(){return videoEpoch;}
     synchronized boolean videoEnabled(){return videoEnabled;}
-    synchronized void setVideoEnabled(boolean enabled){videoEnabled=enabled;frame=null;videoEpoch++;}
+    synchronized void setVideoEnabled(boolean enabled){videoEnabled=enabled;frame=null;videoEpoch++;fpsStart=0;fpsCount=0;measuredFps=0;}
     synchronized void invalidateVideo(){frame=null;videoEpoch++;}
     synchronized boolean offerFrame(long epoch,byte[] jpeg){
         if(closed||!paired||!videoEnabled||!videoReceiverOnline()||epoch!=videoEpoch||jpeg==null||jpeg.length<4||jpeg.length>MAX_FRAME||(jpeg[0]&255)!=255||(jpeg[1]&255)!=216)return false;
-        frame=new Frame(++frameSequence,jpeg.clone());return true;
+        frame=new Frame(++frameSequence,jpeg.clone());
+        long now=System.nanoTime();if(fpsStart==0)fpsStart=now;fpsCount++;
+        if(now-fpsStart>=TimeUnit.SECONDS.toNanos(1)){measuredFps=fpsCount*1e9f/(now-fpsStart);fpsStart=now;fpsCount=0;}
+        return true;
     }
+    synchronized float cameraFps(){return frameState().equals("active")?measuredFps:0;}
     synchronized String frameState(){return !videoEnabled?"off":frame==null||System.nanoTime()-frame.created>TimeUnit.SECONDS.toNanos(2)?"waiting":"active";}
     private void replyFrame(OutputStream out,long after)throws IOException{
         Frame current;long epoch;String state;
@@ -133,7 +138,7 @@ final class LanAudioServer implements AutoCloseable {
         if(target.equals(path)){reply(out,"200 OK","text/html; charset=utf-8",PAGE.getBytes(StandardCharsets.UTF_8),"");return;}
         if(target.equals(path+"cursor")){lastPollNanos=System.nanoTime();reply(out,"200 OK","text/plain",Integer.toString(cursor()).getBytes(StandardCharsets.US_ASCII),"");return;}
         if(target.startsWith(path+"ack?id=")){int id;try{id=Integer.parseInt(target.substring((path+"ack?id=").length()));}catch(NumberFormatException e){reply(out,"400 Bad Request","text/plain",new byte[0],"");return;}
-            acknowledge(id);if(pc&&id>0&&id<=cursor()){pcPlayed=Math.max(pcPlayed,id);removePlayed(id);}lastPollNanos=System.nanoTime();reply(out,"204 No Content","text/plain",new byte[0],"");return;}
+            acknowledge(id);if(pc&&id>0&&activeClip(id)){pcPlayed=Math.max(pcPlayed,id);removePlayed(id);}lastPollNanos=System.nanoTime();reply(out,"204 No Content","text/plain",new byte[0],"");return;}
         if(target.startsWith(path+"next?after=")){int after;try{after=Integer.parseInt(target.substring((path+"next?after=").length()));if(after<0)throw new NumberFormatException();}catch(NumberFormatException e){reply(out,"400 Bad Request","text/plain",new byte[0],"");return;}
             lastPollNanos=System.nanoTime();Clip c=next(after);if(c==null||c.text&&!pc)reply(out,"204 No Content","text/plain",new byte[0],"");else{reply(out,"200 OK",c.text?"text/plain; charset=utf-8":"audio/wav",c.wav,"X-Phrase: "+c.id+"\r\n");received.incrementAndGet();}return;}
         reply(out,"404 Not Found","text/plain",new byte[0],"");

@@ -38,6 +38,8 @@ final class VoiceEngine {
     final PhraseQueue pending=new PhraseQueue(3);
     final TranslationBridge translation=new TranslationBridge();
     final NeuralVoice neural;
+    final StreamingAsr streaming;
+    boolean continuous=true;
     boolean systemMaleConfirmed,pcSession,segmented=true,segmentedDisabled;
     int voiceConfig;
     TextToSpeech tts;
@@ -52,7 +54,7 @@ final class VoiceEngine {
     File rendered;
     long speechEnd,phraseEnd,renderStart;
     VoiceEngine(Context context,Listener listener){
-        this.context=context;this.listener=listener;neural=new NeuralVoice(context);
+        this.context=context;this.listener=listener;neural=new NeuralVoice(context);streaming=new StreamingAsr(context);
         tts=new TextToSpeech(context,result->main.post(()->{
             if(closed)return;initialized=result==TextToSpeech.SUCCESS;
             if(!neuralMode()||(!neural.ready&&!neural.loading))configureVoice();
@@ -116,6 +118,22 @@ final class VoiceEngine {
             listener.status(ok?"Translation ready":"Language download failed",ok?"Tap Start speaking to translate and generate the selected voice.":"Connect to Wi-Fi and try Prepare languages again.");listener.changed();
         }));}catch(Exception e){preparing=false;listener.status("Language download failed","Try another language or retry on Wi-Fi.");listener.changed();}
     }
+    boolean continuousMode(){return continuous&&"en".equals(StudioConfig.language(input))&&StudioConfig.fastPipeline(route,monitor,repeat,fast);}
+    void prepareContinuous(){
+        if(closed||running()||streaming.loading)return;
+        streaming.prepare(true,v->{if(!closed){listener.status("Preparing continuous English",v);listener.changed();}},ok->{if(!closed){listener.status(ok?"Continuous English ready":"Speech model preparation failed",ok?"Tap Start speaking. The mic stays open while AI voice is generated.":"Retry on Wi-Fi or disable continuous English in Settings.");listener.changed();}});listener.changed();
+    }
+    void listenContinuous(){
+        final int ticket=epoch;
+        listening=true;notifyState();listener.status("Listening continuously","Speak naturally. Pause briefly between thoughts. Only confirmed text is sent to the voice engine.");
+        streaming.start(new StreamingAsr.Events(){
+            boolean current(){return !closed&&active&&ticket==epoch&&listening;}
+            public void partial(String text){if(current())listener.transcript(text);}
+            public void meter(float value){if(current())listener.meter(value);}
+            public void phrase(String text){if(!current())return;listener.transcript(text);if(!pending.offer(text,SystemClock.elapsedRealtime())){fail("Speech queue full","Speak in shorter phrases or pause until the receiver catches up.");return;}notifyState();pump();}
+            public void error(){if(current())fail("Continuous microphone unavailable","Check microphone permission or disable continuous English in Settings.");}
+        });
+    }
     boolean fastMode(){return !testOnly&&StudioConfig.fastPipeline(route,monitor,repeat,fast);}
     boolean running(){return active||busy||listening;}
     boolean hasPending(){return busy||pending.size()>0;}
@@ -124,7 +142,8 @@ final class VoiceEngine {
         if(!liveVoiceReady()){if(neuralMode())prepareMaleVoice();else listener.status("Voice not ready","Open Settings and select an installed voice.");return;}
         if(!maleReady()&&route!=0){listener.status("Confirm male voice first","Audition the voice, then confirm its sound in Settings.");return;}
         if(!languageReady()){prepareLanguages();return;}
-        epoch++;segmentedDisabled=false;pcSession=route==7&&listener.pcVoiceReady();testOnly=false;active=true;failures=0;phrases=0;pending.clear();listener.metrics(-1,0);listener.output("",needsTranslation());notifyState();listen();
+        if(continuousMode()&&!streaming.ready){prepareContinuous();return;}
+        epoch++;segmentedDisabled=false;pcSession=route==7&&listener.pcVoiceReady();testOnly=false;active=true;failures=0;phrases=0;pending.clear();listener.metrics(-1,0);listener.output("",needsTranslation());notifyState();if(continuousMode())listenContinuous();else listen();
     }
     void notifyState(){listener.queue(pending.size()+(busy?1:0),listening);listener.changed();}
     void disposeRecognizer(){if(recognizer!=null){SpeechRecognizer old=recognizer;recognizer=null;try{old.cancel();old.destroy();}catch(Exception ignored){}}}
@@ -301,11 +320,11 @@ final class VoiceEngine {
         notifyState();
     }
     void stop(){
-        epoch++;generation++;neural.cancelRender();pcSession=false;testOnly=false;active=false;busy=false;listening=false;renderId="";pending.clear();main.removeCallbacksAndMessages(null);
+        epoch++;generation++;streaming.stop();neural.cancelRender();pcSession=false;testOnly=false;active=false;busy=false;listening=false;renderId="";pending.clear();main.removeCallbacksAndMessages(null);
         disposeRecognizer();releasePlayer();if(tts!=null)tts.stop();if(rendered!=null){rendered.delete();rendered=null;}
         listener.flushRemote();listener.meter(0);listener.status(ready?"Ready to speak":"Voice not ready","Session stopped.");notifyState();
         if(preparing){preparing=false;try{translation.configure(input,accent);}catch(Exception ignored){}}
     }
     void fail(String title,String hint){stop();listener.status(title,hint);}
-    void close(){stop();closed=true;translation.close();neural.close();if(tts!=null){tts.shutdown();tts=null;}}
+    void close(){stop();closed=true;translation.close();neural.close();streaming.close();if(tts!=null){tts.shutdown();tts=null;}}
 }

@@ -1,4 +1,4 @@
-# LiveAccent v0.8.0 — mobile voice studio
+# LiveAccent 1.0.0 RC1 — Android + Windows LIVE studio
 Native Android app for Samsung Galaxy S21. New gaming-inspired interface, real microphone meter, CameraX portrait preview with fit/fill and tap-to-focus, persistent settings for input English variety, output accent, installed voice, speed, tone, offline recognition, camera framing and integration route. The system recognizes English in phrases and generates a synthetic voice; it does not yet preserve original vocal identity or translate languages.
  
 ## Test
@@ -42,3 +42,14 @@ CI now builds the ARM64 package for the Galaxy S21 by default to omit unnecessar
 - Camera sharing is off by default and ends when the phone connection stops. Video requests cannot keep a failed audio connection marked online. Readiness indicators show queued audio, acknowledged playback and text/WAV queue-to-first-PC-write latency, not viewer latency.
 - Android 13+ expressive sessions may request committed recognition segments using the speech service's segmented-session API; no speculative partial transcripts are spoken. Provider-dependent support with regular phrase fallback. Not guaranteed continuous speech or sub-second end-to-end latency.
 - Live Studio remains an external authorized broadcaster. Phone-only native TikTok microphone replacement remains unsupported; verify a real remote listener and actual Samsung camera before public LIVE.
+
+## v1.0.0 RC1 — release candidate / end-to-end hardware acceptance
+
+**Primary route:** Samsung phone camera + continuous English microphone recognition → private paired text → expressive male synthesis on Windows → VB-CABLE → TikTok LIVE Studio. No raw microphone PCM is sent to the PC. In standard bridge mode only synthesized WAV is sent. Authorized direct RTMP/RTMPS remains available with an account-issued endpoint and key. Native TikTok microphone replacement is not supported.
+
+- Continuous English ASR uses the streaming Zipformer transducer from sherpa-onnx (Apache 2.0, pinned model revision; model files verified with SHA-256). Download ~74 MB once from the app, then tap Start speaking again. The microphone remains open while confirmed phrases are queued; short pauses trigger generation. No paid API. Settings can disable continuous mode to revert to the Android recognizer. Other spoken languages still use Android recognition/ML Kit translation when necessary.
+- Smooth camera mode targets 720p/30 fps; Detail targets 1080p/20 fps. Actual device capabilities, encoding/network/PC speed limit frame rates. Phone reports measured accepted JPEG frame rate, not TikTok video FPS. The PC keeps a bounded manual delay buffer.
+- The connection card shows pairing, actual PC test playback acknowledgment, and camera status. These checks do not establish TikTok audience reception.
+- Follow the [PC guide](pc/README.md) for one-time setup. Keep phone foreground. Test the full system with a local LIVE Studio recording and a separate remote listener, confirm both video cameras and no original voice, test ten minutes of continuous speech, check delay and interruption behavior, then approve for stable v1.0.0. The app is a debug-signed test candidate, not a production-certified store release.
+- Continuous ASR recognizes words and synthesizes a new voice, not waveform-to-waveform conversion or guaranteed emotion/prosody preservation. No guaranteed lip sync or subsecond end-to-end latency. Direct native TikTok use without PC requires an authorized direct streaming endpoint or supported device audio hardware. Screen share remains experimental.
+- ASR attribution: https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26 and https://github.com/k2-fsa/sherpa-onnx.

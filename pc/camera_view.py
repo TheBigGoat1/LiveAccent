@@ -24,7 +24,7 @@ class FrameBuffer:
                 raise ValueError('Invalid camera frame')
             self.last=seq;self.received_at=now
             self.frames.append((now,seq,data));self.bytes+=len(data)
-            while len(self.frames)>64 or self.bytes>32*1024*1024 or now-self.frames[0][0]>4.0:
+            while len(self.frames)>112 or self.bytes>48*1024*1024 or now-self.frames[0][0]>4.0:
                 self.bytes-=len(self.frames.popleft()[2])
     def current(self,delay_ms,now=None):
         now=time.monotonic() if now is None else now
@@ -58,7 +58,7 @@ def fetch_camera(base,buffer,stop,get,notice):
                 buffer.ingest(epoch,state,seq,data)
                 after=seq
             else:buffer.ingest(epoch,state,0,None)
-            stop.wait(.055 if state=='active' else .15)
+            stop.wait(.025 if state=='active' else .15)
     except Exception as e:
         if not stop.is_set():notice('Phone camera stopped: '+str(e))
     finally:buffer.clear()
@@ -95,7 +95,7 @@ class CameraWindow:
                 except Exception:
                     self.buffer.clear()
                     self.label.configure(image='',text='Invalid camera frame');self.photo=None;self.last_key=None
-        self.win.after(45,self.tick)
+        self.win.after(33,self.tick)
     def close(self):
         if not self.open:return
         self.open=False;self.stop.set();self.buffer.clear();self.win.destroy();self.on_close()

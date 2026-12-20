@@ -109,6 +109,15 @@ public class TransportTest {
             HttpURLConnection ack=get(base+"pc-ack?id=1");assertEquals(204,ack.getResponseCode());ack.disconnect();assertEquals(1,server.pcPlayed());assertEquals(0,server.pcQueueSize());
         }
     }
+    @Test public void cancelledClipDoesNotCountAsPcPlayback() throws Exception {
+        try(LanAudioServer server=new LanAudioServer(InetAddress.getByName("127.0.0.1"))){
+            String base=server.url();
+            HttpURLConnection pair=get("http://"+server.address()+"/pair?code="+server.pairingCode());assertEquals(200,pair.getResponseCode());pair.getInputStream().close();pair.disconnect();
+            HttpURLConnection cursor=get(base+"pc-cursor");assertEquals(200,cursor.getResponseCode());cursor.getInputStream().close();cursor.disconnect();
+            assertTrue(server.offer(wave((short)12)));server.clear();
+            HttpURLConnection ack=get(base+"pc-ack?id=1");assertEquals(204,ack.getResponseCode());ack.disconnect();assertEquals(0,server.pcPlayed());
+        }
+    }
     @Test public void segmentedFinalDeduplication(){
         SegmentTranscript regular=new SegmentTranscript();
         assertEquals("Normal phrase",regular.finalRemainder("Normal phrase"));

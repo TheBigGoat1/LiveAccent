@@ -94,6 +94,26 @@ jobs:
                   assert any(w.readframes(w.getnframes()))
                   print(p, 'verified generated PCM')
           PY
+      - name: Verify pinned streaming English recognition on real speech
+        run: |
+          set -euo pipefail
+          BASE=https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26/resolve/672fbf1b30579d6585301139bb363f42a0ad4a24
+          mkdir -p /tmp/asr
+          cd /tmp/asr
+          E=encoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx
+          D=decoder-epoch-99-avg-1-chunk-16-left-128.onnx
+          J=joiner-epoch-99-avg-1-chunk-16-left-128.int8.onnx
+          for f in "$E" "$D" "$J" tokens.txt; do curl -fL --retry 3 --max-time 180 "$BASE/$f" -o "$f"; done
+          echo "563fde436d16cf7607cf408cd6b30909819d03162652ef389c2450ced3f45ac1  $E" | sha256sum -c -
+          echo "7bf787f90b194b307e5a4ad6a34fadb4e748304c35f78a8d66358a05b13ee6ef  $D" | sha256sum -c -
+          echo "d944208d660d67c8d72cd2acaeac971fa5ceb8c80e76c1968148846fedd6e297  $J" | sha256sum -c -
+          test "$(wc -l < tokens.txt)" -ge 400
+          curl -fL --retry 3 --max-time 90 "$BASE/test_wavs/0.wav" -o speech.wav
+          BIN="$(find /tmp/accent-runtime -name sherpa-onnx -type f | head -1)"
+          LIBDIR="$(find /tmp/accent-runtime -name libonnxruntime.so -printf '%h\n' | head -1)"
+          export LD_LIBRARY_PATH="$LIBDIR:$(dirname "$BIN")/../lib:${LD_LIBRARY_PATH:-}"
+          "$BIN" --tokens=tokens.txt --encoder="$E" --decoder="$D" --joiner="$J" --num-threads=2 --decoding-method=greedy_search speech.wav 2>&1 | tee recognized.log
+          grep -Ei 'NIGHTFALL|YELLOW LAMPS' recognized.log
       - uses: actions/upload-artifact@v4
         with:
           name: Male-voice-samples

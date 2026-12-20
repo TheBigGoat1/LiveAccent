@@ -20,6 +20,11 @@ class BridgeTest(unittest.TestCase):
         pcm=wav_to_pcm(sample(),48000,2)
         self.assertIn(len(pcm),(1916,1920))
         self.assertEqual(pcm[:4],b'\x10\x00\x10\x00')
+    def test_three_second_camera_delay_at_30fps(self):
+        b=FrameBuffer();jpeg=b'\xff\xd8ok'
+        for i in range(100):b.ingest(1,'active',i+1,jpeg,now=i/30)
+        frame=b.current(3000,now=99/30)
+        self.assertIsNotNone(frame);self.assertLessEqual(frame[1],11)
     def test_bad_wav(self):
         with self.assertRaises((ValueError,EOFError,wave.Error)):wav_to_pcm(b'not audio',48000,2)
     def test_real_http_pair_play_ack(self):

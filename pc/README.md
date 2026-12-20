@@ -55,3 +55,9 @@ The phone explicitly enables sharing, and only a paired PC can receive frames.
 Private-LAN HTTP is not encrypted; don't use untrusted networks.
 No original microphone audio is sent to the bridge. Android speech recognition may
 use the configured speech service unless on-device recognition is enabled.
+
+## 1.0.0 RC1 recommended acceptance sequence
+
+Use the matching APK and Windows package. Choose **American English** and **Start Expressive Voice.cmd** for the strongest male voice option. Pair the bridge, send the AI-only test, and confirm playback acknowledgement and CABLE Output meter. Share phone camera, open Phone Camera, and select it in LIVE Studio. On the phone, tap **Prepare continuous English** (74 MB, one-time download), wait for ready, then **Start speaking**. Continuous recognition keeps the mic open while confirmed text is synthesized; the raw mic is not sent across the LAN. The standard EXE uses phone-generated Kokoro WAV instead. Smooth mode targets 720p/30 fps, Detail targets 1080p/20 fps; performance is hardware dependent. The phone reports its accepted JPEG frame rate. Manual video delay is not automatic lip sync.
+
+Acceptance: test a local recording; then use a trusted remote viewer to verify only AI voice, both cameras, intelligibility, delay, and reconnect/stop behavior in a ten-minute session. Do not consider the system production-verified until this succeeds on your actual devices and TikTok account.

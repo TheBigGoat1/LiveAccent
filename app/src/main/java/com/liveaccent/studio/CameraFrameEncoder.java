@@ -22,7 +22,7 @@ final class CameraFrameEncoder {
             int outW=Math.max(1,(int)Math.round(cw*factor)),outH=Math.max(1,(int)Math.round(ch*factor));
             scaled=Bitmap.createScaledBitmap(cropped,outW,outH,true);
             ByteArrayOutputStream out=new ByteArrayOutputStream();
-            if(!scaled.compress(Bitmap.CompressFormat.JPEG,hd?83:77,out))return null;
+            if(!scaled.compress(Bitmap.CompressFormat.JPEG,hd?81:72,out))return null;
             byte[] jpeg=out.toByteArray();return jpeg.length<=LanAudioServer.MAX_FRAME?jpeg:null;
         }catch(RuntimeException error){return null;}
         finally {
