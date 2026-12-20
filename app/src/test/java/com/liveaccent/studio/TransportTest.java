@@ -34,4 +34,16 @@ public class TransportTest {
             HttpURLConnection done=get(url+"next?after=1");assertEquals(204,done.getResponseCode());done.disconnect();assertEquals(1,server.received());
         }
     }
+
+    @Test public void listenerCursorAckAndClear() throws Exception{
+        try(LanAudioServer receiver=new LanAudioServer(InetAddress.getByName("127.0.0.1"))){
+            String url=receiver.url();assertTrue(receiver.offer(wave((short)44)));
+            HttpURLConnection cursor=get(url+"cursor");assertEquals("1",new String(cursor.getInputStream().readAllBytes()));cursor.disconnect();
+            assertTrue(receiver.listenerOnline());assertEquals(0,receiver.lastPlayed());
+            HttpURLConnection ack=get(url+"ack?id=1");assertEquals(204,ack.getResponseCode());ack.disconnect();assertEquals(1,receiver.lastPlayed());
+            HttpURLConnection bad=get(url+"ack?id=999");assertEquals(204,bad.getResponseCode());bad.disconnect();assertEquals(1,receiver.lastPlayed());
+            receiver.clear();HttpURLConnection cleared=get(url+"next?after=0");assertEquals(204,cleared.getResponseCode());cleared.disconnect();
+            assertTrue(receiver.offer(wave((short)77)));HttpURLConnection next=get(url+"next?after=1");assertEquals(200,next.getResponseCode());assertEquals("2",next.getHeaderField("X-Phrase"));next.getInputStream().close();next.disconnect();
+        }
+    }
 }

@@ -20,103 +20,130 @@ import java.util.*;
 
 final class VoiceEngine {
     interface Listener {
-        void status(String title, String hint);
+        void status(String title,String hint);
         void transcript(String text);
+        void output(String text,boolean translated);
         void meter(float level);
-        void metrics(long latencyMs, int phrases);
+        void metrics(long latencyMs,int phrases);
         void changed();
-        void deliver(File wav, java.util.function.Consumer<Boolean> result);
+        void queue(int pending,boolean listening);
+        void deliver(File wav,java.util.function.Consumer<Boolean> result);
+        void flushRemote();
     }
     final Handler main=new Handler(Looper.getMainLooper());
     final Context context;
     final Listener listener;
+    final PhraseQueue pending=new PhraseQueue(3);
+    final TranslationBridge translation=new TranslationBridge();
     TextToSpeech tts;
     SpeechRecognizer recognizer;
     MediaPlayer player;
-    boolean initialized, ready, active, busy, listening, closed;
-    boolean repeat=true, monitor=true, offline=false;
-    int route=0, generation=0, sequence=0, failures=0, phrases=0;
-    float speed=1f, pitch=1f;
-    String accent="en-US", input="en-US", preferredVoice="", renderId="";
+    boolean initialized,ready,active,busy,listening,closed,preparing;
+    boolean repeat=true,monitor=true,offline=false,fast=true;
+    int route=0,generation=0,epoch=0,sequence=0,failures=0,phrases=0;
+    float speed=1f,pitch=1f;
+    String accent="en-US",input="en-US",preferredVoice="",renderId="";
     ArrayList<Voice> voices=new ArrayList<>();
     File rendered;
-    long speechEnd, renderStart;
-    VoiceEngine(Context context, Listener listener) {
-        this.context=context; this.listener=listener;
+    long speechEnd,phraseEnd,renderStart;
+    VoiceEngine(Context context,Listener listener){
+        this.context=context;this.listener=listener;
         tts=new TextToSpeech(context,result->main.post(()->{
-            if(closed)return;
-            initialized=result==TextToSpeech.SUCCESS;
-            if(initialized) configureVoice(); else listener.status("Voice engine unavailable","Install or enable Android text-to-speech.");
+            if(closed)return;initialized=result==TextToSpeech.SUCCESS;
+            if(initialized)configureVoice();else listener.status("Voice engine unavailable","Enable Android text-to-speech in Settings.");
             listener.changed();
         }));
         tts.setOnUtteranceProgressListener(new UtteranceProgressListener(){
             @Override public void onStart(String id){}
             @Override public void onDone(String id){main.post(()->onRendered(id));}
-            @Override public void onError(String id){main.post(()->{if(id.equals(renderId)&&busy) fail("Speech generation failed","Try another installed voice.");});}
+            @Override public void onError(String id){main.post(()->{if(id.equals(renderId)&&busy)fail("Speech generation failed","Try another installed voice.");});}
         });
+        // Remove abandoned cached utterances after a process crash.
+        File[] old=context.getCacheDir().listFiles((dir,name)->name.startsWith("voice-")&&name.endsWith(".wav"));
+        if(old!=null)for(File f:old)f.delete();
     }
-    void configureVoice() {
+    boolean needsTranslation(){return StudioConfig.needsTranslation(input,accent);}
+    boolean languageReady(){return !needsTranslation()||translation.prepared;}
+    void configureVoice(){
         if(!initialized||closed)return;
-        Locale locale=StudioConfig.locale(accent);
-        voices.clear();
+        Locale locale=StudioConfig.locale(accent);voices.clear();
         Set<Voice> all=tts.getVoices();
-        if(all!=null) for(Voice v:all) if(locale.getLanguage().equals(v.getLocale().getLanguage()) && locale.getCountry().equals(v.getLocale().getCountry())) voices.add(v);
+        if(all!=null)for(Voice v:all)if(StudioConfig.sameVoiceLocale(locale,v.getLocale()))voices.add(v);
         voices.sort(Comparator.comparing(Voice::isNetworkConnectionRequired).thenComparing(Comparator.comparingInt(Voice::getQuality).reversed()).thenComparing(Voice::getName));
-        ready=tts.setLanguage(locale)>=0;
-        Voice chosen=null;
-        for(Voice v:voices) if(v.getName().equals(preferredVoice)){chosen=v;break;}
+        int available=tts.setLanguage(locale);ready=available>=TextToSpeech.LANG_AVAILABLE;
+        Voice chosen=null;for(Voice v:voices)if(v.getName().equals(preferredVoice)){chosen=v;break;}
         if(chosen==null&&!voices.isEmpty())chosen=voices.get(0);
         if(chosen!=null){ready=tts.setVoice(chosen)==TextToSpeech.SUCCESS;preferredVoice=chosen.getName();}
+        // Do not silently pass off another English country as the selected accent.
+        else if(locale.getLanguage().equals("en")&&!locale.getCountry().isEmpty()&&available<TextToSpeech.LANG_COUNTRY_AVAILABLE)ready=false;
         tts.setSpeechRate(speed);tts.setPitch(pitch);
-        listener.status(ready?"Ready to speak":"Voice not installed",ready?"Tap Start speaking, then talk naturally.":"Choose an installed English accent in Settings.");
+        try{translation.configure(input,accent);}catch(Exception e){translation.close();}
+        preparing=false;
+        listener.status(!ready?"Voice not installed":languageReady()?"Ready to speak":"Prepare translation",
+            !ready?"Install the selected speech voice or choose another in Settings.":languageReady()?"Tap Start speaking, then talk naturally.":"Download the selected language models over Wi-Fi before starting.");
         listener.changed();
     }
+    void prepareLanguages(){
+        if(closed||running()||!ready||languageReady()||preparing)return;
+        preparing=true;listener.status("Preparing languages","Connect to Wi-Fi. The language model download may take a few minutes.");listener.changed();
+        int ticket=epoch;
+        try{translation.prepare(ok->main.post(()->{
+            if(closed||ticket!=epoch)return;preparing=false;
+            listener.status(ok?"Translation ready":"Language download failed",ok?"Tap Start speaking to translate and generate the selected voice.":"Connect to Wi-Fi and try Prepare languages again.");listener.changed();
+        }));}catch(Exception e){preparing=false;listener.status("Language download failed","Try another language or retry on Wi-Fi.");listener.changed();}
+    }
+    boolean fastMode(){return StudioConfig.fastPipeline(route,monitor,repeat,fast);}
     boolean running(){return active||busy||listening;}
+    boolean hasPending(){return busy||pending.size()>0;}
     void start(){
-        if(closed||running())return;
+        if(closed||running()||preparing)return;
         if(!ready){listener.status("Voice not ready","Open Settings and select an installed voice.");return;}
-        active=true;failures=0;phrases=0;listener.metrics(-1,0);listener.changed();listen();
+        if(!languageReady()){prepareLanguages();return;}
+        epoch++;active=true;failures=0;phrases=0;pending.clear();listener.metrics(-1,0);listener.output("",needsTranslation());notifyState();listen();
     }
-    void disposeRecognizer(){
-        if(recognizer!=null){SpeechRecognizer old=recognizer;recognizer=null;old.cancel();old.destroy();}
-    }
+    void notifyState(){listener.queue(pending.size()+(busy?1:0),listening);listener.changed();}
+    void disposeRecognizer(){if(recognizer!=null){SpeechRecognizer old=recognizer;recognizer=null;try{old.cancel();old.destroy();}catch(Exception ignored){}}}
+    void scheduleListen(long delay){int ticket=epoch;main.postDelayed(()->{if(ticket==epoch)listen();},delay);}
     void listen(){
-        if(closed||!active||busy||listening)return;
+        if(closed||!active||listening||pending.full()||(!fastMode()&&hasPending()))return;
         int ticket=++generation;
         try{
             disposeRecognizer();
             if(offline){
-                if(Build.VERSION.SDK_INT<31||!SpeechRecognizer.isOnDeviceRecognitionAvailable(context)){fail("Offline recognition unavailable","Turn off Offline recognition in Settings or install speech data.");return;}
+                if(Build.VERSION.SDK_INT<31||!SpeechRecognizer.isOnDeviceRecognitionAvailable(context)){fail("Offline recognition unavailable","Turn off on-device recognition or install speech data.");return;}
                 recognizer=SpeechRecognizer.createOnDeviceSpeechRecognizer(context);
             }else{
                 if(!SpeechRecognizer.isRecognitionAvailable(context)){fail("Recognition unavailable","Enable an Android speech recognition service.");return;}
                 recognizer=SpeechRecognizer.createSpeechRecognizer(context);
             }
-            listening=true;speechEnd=0;
+            listening=true;speechEnd=0;notifyState();
             recognizer.setRecognitionListener(new RecognitionListener(){
                 boolean current(){return !closed&&active&&ticket==generation&&listening;}
-                public void onReadyForSpeech(Bundle b){if(current())listener.status("Listening • speak now","Pause briefly at the end of each phrase.");}
-                public void onBeginningOfSpeech(){if(current())listener.status("Listening • speak now","");}
+                public void onReadyForSpeech(Bundle b){if(current())listener.status("Listening • speak now",fastMode()?"Speak in short phrases. Voice generation can overlap the next phrase.":"Pause briefly at the end of each phrase.");}
+                public void onBeginningOfSpeech(){if(current())listener.status("Listening • speak now","Speak naturally.");}
                 public void onRmsChanged(float db){if(current())listener.meter(Math.max(0,Math.min(1,(db+2)/12f)));}
                 public void onBufferReceived(byte[] b){}
-                public void onEndOfSpeech(){if(current()){speechEnd=SystemClock.elapsedRealtime();listener.meter(0);listener.status("Converting speech","");}}
+                public void onEndOfSpeech(){if(current()){speechEnd=SystemClock.elapsedRealtime();listener.meter(0);listener.status("Recognizing phrase","Wait for the listening indicator.");}}
                 public void onError(int e){
                     if(!current())return;
-                    listening=false;listener.meter(0);
-                    if(repeat && (e==SpeechRecognizer.ERROR_NO_MATCH||e==SpeechRecognizer.ERROR_SPEECH_TIMEOUT)){
-                        listener.status("Waiting for speech","Still listening — speak when ready.");main.postDelayed(()->listen(),450);
-                    }else if(repeat && e==SpeechRecognizer.ERROR_RECOGNIZER_BUSY && ++failures<=3){
-                        listener.status("Microphone busy","Retrying speech recognition…");main.postDelayed(()->listen(),850);
-                    }else fail("Recognition paused","Microphone or speech service error ("+e+"). Tap Start speaking to retry.");
+                    listening=false;listener.meter(0);notifyState();
+                    if(repeat&&(e==SpeechRecognizer.ERROR_NO_MATCH||e==SpeechRecognizer.ERROR_SPEECH_TIMEOUT)){
+                        listener.status("Waiting for speech","Speak again when listening resumes.");scheduleListen(350);
+                    }else if(repeat&&retryable(e)&&++failures<=3){
+                        listener.status("Recovering recognition","Retry "+failures+" of 3. Check microphone and network.");scheduleListen(500L*failures);
+                    }else fail("Recognition paused","Speech service error ("+e+"). Tap Start speaking to retry.");
                 }
                 public void onResults(Bundle b){
                     if(!current())return;
                     listening=false;listener.meter(0);failures=0;
                     ArrayList<String> words=b==null?null:b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-                    if(words==null||words.isEmpty()||words.get(0).trim().isEmpty()){if(repeat)main.postDelayed(()->listen(),350);else finish();return;}
+                    if(words==null||words.isEmpty()||words.get(0).trim().isEmpty()){
+                        if(repeat)scheduleListen(220);else finishSessionIfIdle();return;
+                    }
                     String text=words.get(0).trim();listener.transcript(text);
-                    if(speechEnd==0)speechEnd=SystemClock.elapsedRealtime();
-                    render(text,false);
+                    if(!pending.offer(text,speechEnd==0?SystemClock.elapsedRealtime():speechEnd)){fail("Speech queue full","Pause between phrases to keep audio in sync.");return;}
+                    notifyState();pump();
+                    if(fastMode()&&!pending.full())scheduleListen(100);
                 }
                 public void onPartialResults(Bundle b){
                     if(!current()||b==null)return;
@@ -130,52 +157,89 @@ final class VoiceEngine {
             intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE,input);
             intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS,true);
             if(offline)intent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE,true);
-            listener.status("Opening microphone","Wait for the listening indicator.");
-            recognizer.startListening(intent);
+            listener.status("Opening microphone","Wait for the listening indicator.");recognizer.startListening(intent);
         }catch(Exception e){fail("Microphone unavailable","Check permission and Android speech settings.");}
     }
-    void preview(String text){if(running()||closed)return;if(text.trim().isEmpty())text="Hello! Welcome to my live stream. This is LiveAccent.";speechEnd=0;render(text,true);}
-    void render(String text,boolean preview){
-        if(!ready){fail("Voice not ready","Select an installed voice in Settings.");return;}
-        busy=true;listener.changed();renderStart=SystemClock.elapsedRealtime();
-        listener.status("Generating AI voice","Preparing transformed media audio.");
+    static boolean retryable(int e){return e==SpeechRecognizer.ERROR_RECOGNIZER_BUSY||e==SpeechRecognizer.ERROR_NETWORK||e==SpeechRecognizer.ERROR_NETWORK_TIMEOUT||e==SpeechRecognizer.ERROR_SERVER||e==SpeechRecognizer.ERROR_AUDIO;}
+    void preview(String text){
+        if(running()||closed||preparing)return;
+        if(!ready){listener.status("Voice not ready","Choose an installed voice.");return;}
+        if(!languageReady()){prepareLanguages();return;}
+        if(text.trim().isEmpty())text=StudioConfig.language(input).equals("en")?"Hello! Welcome to my live stream. This is LiveAccent.":"";
+        if(text.isEmpty()){listener.status("Type a sample first","Enter a short phrase in the spoken-language transcript box.");return;}
+        pending.offer(text,SystemClock.elapsedRealtime());pump();
+    }
+    void pump(){
+        if(closed||busy)return;
+        final PhraseQueue.Phrase phrase=pending.poll();if(phrase==null){finishSessionIfIdle();return;}
+        if(!ready||!languageReady()){fail("Voice not ready","Prepare languages and select an installed voice.");return;}
+        busy=true;renderStart=SystemClock.elapsedRealtime();phraseEnd=phrase.endedAt;notifyState();
+        final int ticket=epoch;final String id="phrase-"+(++sequence);renderId=id;
+        main.postDelayed(()->{if(ticket==epoch&&busy&&id.equals(renderId)&&player==null)fail("Voice preparation timed out","Try a local voice or a shorter phrase.");},25000);
+        if(needsTranslation()){
+            if(!listening)listener.status("Translating phrase","Preparing on-device translation.");
+            try{translation.translate(phrase.text,value->main.post(()->{
+                if(!currentRender(ticket,id))return;
+                if(value==null||value.trim().isEmpty()){fail("Translation failed","Prepare languages again. Untranslated text was not sent.");return;}
+                synthesize(value,id,true);
+            }));}catch(Exception e){fail("Translation failed","Prepare languages again.");}
+        }else synthesize(phrase.text,id,false);
+    }
+    boolean currentRender(int ticket,String id){return !closed&&ticket==epoch&&busy&&id.equals(renderId);}
+    void synthesize(String text,String id,boolean translated){
+        listener.output(text,translated);
+        if(!listening)listener.status("Generating AI voice","Preparing transformed speech.");
         if(rendered!=null)rendered.delete();
-        rendered=new File(context.getCacheDir(),"voice-"+(++sequence)+".wav");
-        renderId="phrase-"+sequence;
-        if(tts.synthesizeToFile(text,new Bundle(),rendered,renderId)!=TextToSpeech.SUCCESS)fail("Voice generation failed","Try another voice.");
+        rendered=new File(context.getCacheDir(),"voice-"+sequence+".wav");
+        if(tts.synthesizeToFile(text,new Bundle(),rendered,id)!=TextToSpeech.SUCCESS)fail("Voice generation failed","Try another voice.");
     }
     void onRendered(String id){
         if(closed||!busy||!id.equals(renderId))return;
-        if(rendered==null||rendered.length()<44){fail("Audio file unavailable","Try a different installed voice.");return;}
+        if(rendered==null||rendered.length()<44){fail("Audio file unavailable","Try another installed voice.");return;}
         if(active&&StudioConfig.remote(route)){
-            listener.status("Sending AI voice","Preparing generated audio for the selected receiver.");
+            if(!listening)listener.status("Sending AI voice","Delivering generated audio to the selected receiver.");
+            final int ticket=epoch;
             listener.deliver(rendered,accepted->{
-                if(closed||!busy||!id.equals(renderId))return;
-                if(!accepted){fail("Audio delivery interrupted","Check the connection, or pause to let the audio queue drain.");return;}
+                if(!currentRender(ticket,id))return;
+                if(!accepted){fail("Audio delivery interrupted","Check the receiver or pause to let the audio queue drain.");return;}
                 playRendered();
-            });
-            return;
+            });return;
         }
         playRendered();
     }
     void playRendered(){
         if(active)phrases++;
-        if(active&&!StudioConfig.audioOutput(route,monitor)){listener.metrics(SystemClock.elapsedRealtime()-(speechEnd==0?renderStart:speechEnd),phrases);finish();return;}
+        if(active&&!StudioConfig.audioOutput(route,monitor)){listener.metrics(SystemClock.elapsedRealtime()-phraseEnd,phrases);finishPhrase();return;}
         try{
-            releasePlayer();
-            MediaPlayer p=new MediaPlayer();player=p;
+            releasePlayer();MediaPlayer p=new MediaPlayer();player=p;
             AudioAttributes.Builder attrs=new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH);
-            if(Build.VERSION.SDK_INT>=29)attrs.setAllowedCapturePolicy(StudioConfig.mediaCapture(route)?AudioAttributes.ALLOW_CAPTURE_BY_ALL:AudioAttributes.ALLOW_CAPTURE_BY_NONE);
+            if(Build.VERSION.SDK_INT>=29)attrs.setAllowedCapturePolicy(active&&StudioConfig.mediaCapture(route)?AudioAttributes.ALLOW_CAPTURE_BY_ALL:AudioAttributes.ALLOW_CAPTURE_BY_NONE);
             p.setAudioAttributes(attrs.build());p.setDataSource(rendered.getAbsolutePath());
-            p.setOnPreparedListener(x->{if(closed||player!=x||!busy)return;listener.metrics(SystemClock.elapsedRealtime()-(speechEnd==0?renderStart:speechEnd),phrases);listener.status("AI voice playing","Listen to the transformed audio.");x.start();});
-            p.setOnCompletionListener(x->{if(player==x){releasePlayer();finish();}});
-            p.setOnErrorListener((x,w,e)->{if(player==x)fail("Audio playback failed","Select a different voice or audio output.");return true;});
+            p.setOnPreparedListener(x->{if(closed||player!=x||!busy)return;listener.metrics(SystemClock.elapsedRealtime()-phraseEnd,phrases);listener.status("AI voice playing","Listen to the transformed audio.");x.start();});
+            p.setOnCompletionListener(x->{if(player==x){releasePlayer();finishPhrase();}});
+            p.setOnErrorListener((x,w,e)->{if(player==x)fail("Audio playback failed","Select another voice or audio output.");return true;});
             p.prepareAsync();
         }catch(Exception e){fail("Audio preview unavailable","Try another installed voice.");}
     }
     void releasePlayer(){if(player!=null){MediaPlayer p=player;player=null;p.release();}}
-    void finish(){busy=false;listener.meter(0);if(active&&repeat){listener.status("Ready for next phrase","Wait for listening before speaking.");main.postDelayed(()->listen(),260);}else{active=false;listener.status("Ready to speak","Preview the AI voice or start speaking again.");}listener.changed();}
-    void stop(){generation++;active=false;busy=false;listening=false;renderId="";main.removeCallbacksAndMessages(null);disposeRecognizer();releasePlayer();if(tts!=null)tts.stop();if(rendered!=null){rendered.delete();rendered=null;}listener.meter(0);listener.status(ready?"Ready to speak":"Voice not ready","Session stopped.");listener.changed();}
+    void finishPhrase(){
+        busy=false;renderId="";if(rendered!=null){rendered.delete();rendered=null;}
+        notifyState();
+        if(pending.size()>0){pump();if(fastMode()&&!pending.full())scheduleListen(100);return;}
+        finishSessionIfIdle();
+    }
+    void finishSessionIfIdle(){
+        if(hasPending())return;
+        if(active&&repeat){if(!listening){listener.status("Ready for next phrase","Wait for listening before speaking.");scheduleListen(fastMode()?100:220);}}
+        else{active=false;listener.status("Ready to speak","Preview the AI voice or start speaking again.");}
+        notifyState();
+    }
+    void stop(){
+        epoch++;generation++;active=false;busy=false;listening=false;renderId="";pending.clear();main.removeCallbacksAndMessages(null);
+        disposeRecognizer();releasePlayer();if(tts!=null)tts.stop();if(rendered!=null){rendered.delete();rendered=null;}
+        listener.flushRemote();listener.meter(0);listener.status(ready?"Ready to speak":"Voice not ready","Session stopped.");notifyState();
+        if(preparing){preparing=false;try{translation.configure(input,accent);}catch(Exception ignored){}}
+    }
     void fail(String title,String hint){stop();listener.status(title,hint);}
-    void close(){stop();closed=true;if(tts!=null){tts.shutdown();tts=null;}}
+    void close(){stop();closed=true;translation.close();if(tts!=null){tts.shutdown();tts=null;}}
 }

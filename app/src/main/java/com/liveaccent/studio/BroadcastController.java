@@ -18,19 +18,25 @@ final class BroadcastController {
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private volatile int generation;private volatile boolean connected;
     private volatile GeneratedAudioSource audio;
-    private RtmpStream stream;
+    private RtmpStream stream;private Camera2Source camera;
     BroadcastController(Context context,Listener listener){this.context=context;this.listener=listener;}
     boolean isConnected(){return connected;}
     boolean offer(short[] pcm){GeneratedAudioSource a=audio;return connected&&a!=null&&a.queue.offer(pcm);}
+    void clearAudio(){GeneratedAudioSource a=audio;if(a!=null)a.queue.clear();}
+    int queuedMillis(){GeneratedAudioSource a=audio;return a==null?0:a.queue.size()*1000/WavPcm.RATE;}
+    void flip(java.util.function.Consumer<Boolean> result){int ticket=generation;worker.execute(()->{
+        boolean ok=false;try{if(ticket==generation&&connected&&camera!=null){camera.switchCamera();ok=true;}}catch(Exception ignored){}
+        final boolean switched=ok;post(ticket,()->result.accept(switched));
+    });}
     private void post(int ticket,Runnable r){main.post(()->{if(ticket==generation)r.run();});}
-    void start(SurfaceTexture surface,int width,int height,boolean front,String endpoint){
+    void start(SurfaceTexture surface,int width,int height,boolean front,boolean hd,String endpoint){
         final int ticket=++generation;connected=false;
         listener.connecting();
         main.postDelayed(()->{if(ticket==generation&&!connected)listener.failed();},25000);
         worker.execute(()->{
             if(ticket!=generation)return;
             try{
-                Camera2Source video=new Camera2Source(context);if(front)video.switchCamera();
+                Camera2Source video=new Camera2Source(context);if(front)video.switchCamera();camera=video;
                 GeneratedAudioSource generated=new GeneratedAudioSource();
                 RtmpStream next=new RtmpStream(context,new ConnectChecker(){
                     public void onConnectionStarted(String url){}
@@ -41,13 +47,13 @@ final class BroadcastController {
                     public void onAuthSuccess(){}
                     public void onNewBitrate(long bps){post(ticket,()->listener.bitrate(bps));}
                 },video,generated);stream=next;audio=generated;
-                if(!next.prepareVideo(1280,720,2200000,30,2,90)||!next.prepareAudio(WavPcm.RATE,false,96000,false,false))throw new IllegalStateException("Encoder unavailable");
+                if(!next.prepareVideo(hd?1920:1280,hd?1080:720,hd?4200000:2200000,30,2,90)||!next.prepareAudio(WavPcm.RATE,false,96000,false,false))throw new IllegalStateException("Encoder unavailable");
                 if(ticket!=generation)return;
                 next.startPreview(surface,width,height);
                 if(ticket==generation)next.startStream(endpoint);
             }catch(Exception e){post(ticket,listener::failed);}
         });
     }
-    void stop(Runnable completion){generation++;connected=false;audio=null;worker.execute(()->{try{if(stream!=null)stream.release();}catch(Exception ignored){}finally{stream=null;main.post(completion);}});}
+    void stop(Runnable completion){generation++;connected=false;audio=null;worker.execute(()->{try{if(stream!=null)stream.release();}catch(Exception ignored){}finally{stream=null;camera=null;main.post(completion);}});}
     void close(){stop(()->{});worker.shutdown();}
 }
