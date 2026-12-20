@@ -321,10 +321,8 @@ public class MainActivity extends ComponentActivity implements VoiceEngine.Liste
             case VERIFIED:label="Listener confirmed · keep speaking";copy="You confirmed the listener test. Continue speaking or end the test below.";enabled=false;break;
         }
         if(s.route==7&&lan!=null){
-            diagnostic=!s.connected?"Phone address: "+lan.address()+"
-Pairing code: "+lan.pairingCode():
-                "PC connected · "+(lan.pocketMode()?"Expressive male voice":"Phone-generated voice")+"
-"+(s.pcTestPlayed?"✓ Sample played":"○ Sample not confirmed")+"   "+(s.cameraFrames?"✓ Camera frames":"○ Camera not confirmed");
+            diagnostic=!s.connected?"Phone address: "+lan.address()+"\nPairing code: "+lan.pairingCode():
+                "PC connected · "+(lan.pocketMode()?"Expressive male voice":"Phone-generated voice")+"\n"+(s.pcTestPlayed?"✓ Sample played":"○ Sample not confirmed")+"   "+(s.cameraFrames?"✓ Camera frames":"○ Camera not confirmed");
         }else if(s.route==6&&lan!=null)diagnostic=lan.url();
         else if(s.route==2&&s.connected)diagnostic="Stream server connected. Viewer playback is not automatically verified.";
         else if(s.route==1&&s.screenArmed)diagnostic="✓ Mobile Gaming, media audio and mic mute confirmed by you.";
