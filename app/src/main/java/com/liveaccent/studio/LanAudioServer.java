@@ -11,7 +11,7 @@ import java.util.concurrent.*;
 final class LanAudioServer implements AutoCloseable {
     private final ServerSocket server;private final Thread worker;private final String path;
     private final String pairCode;private final long pairDeadline=System.nanoTime()+TimeUnit.MINUTES.toNanos(10);
-    private int pairAttempts;private boolean paired;private volatile long lastPcPoll;private volatile int pcPlayed;
+    private int pairAttempts;private boolean paired;private volatile boolean pocketMode;private volatile long lastPcPoll;private volatile int pcPlayed;
     private final ArrayDeque<Clip> clips=new ArrayDeque<>();
     private int bytes,sequence;private volatile boolean closed;
     private final java.util.concurrent.atomic.AtomicInteger received=new java.util.concurrent.atomic.AtomicInteger();
@@ -19,7 +19,7 @@ final class LanAudioServer implements AutoCloseable {
     private final Set<Socket> sockets=Collections.synchronizedSet(new HashSet<>());
     private final ThreadPoolExecutor clients=new ThreadPoolExecutor(3,3,30,TimeUnit.SECONDS,new ArrayBlockingQueue<>(6),r->{Thread t=new Thread(r,"LiveAccent listener HTTP");t.setDaemon(true);return t;});
     private final ScheduledExecutorService deadlines=Executors.newSingleThreadScheduledExecutor(r->{Thread t=new Thread(r,"LiveAccent HTTP timeout");t.setDaemon(true);return t;});
-    private static final class Clip { final int id;final byte[] wav;Clip(int i,byte[] w){id=i;wav=w;} }
+    private static final class Clip { final int id;final byte[] wav;final boolean text;Clip(int i,byte[] w,boolean t){id=i;wav=w;text=t;} }
     LanAudioServer(InetAddress address) throws IOException {
         byte[] token=new byte[16];new SecureRandom().nextBytes(token);StringBuilder id=new StringBuilder();for(byte b:token)id.append(String.format(Locale.ROOT,"%02x",b&255));path="/"+id+"/";
         pairCode=String.format(Locale.ROOT,"%08d",new SecureRandom().nextInt(100000000));server=new ServerSocket(0,8,address);worker=new Thread(this::serve,"LiveAccent private receiver");worker.setDaemon(true);worker.start();
@@ -35,8 +35,12 @@ final class LanAudioServer implements AutoCloseable {
     synchronized boolean claim(String code){if(closed||paired||System.nanoTime()>pairDeadline||pairAttempts>=8)return false;pairAttempts++;if(!pairCode.equals(code))return false;paired=true;return true;}
     boolean pcOnline(){return lastPcPoll!=0&&System.nanoTime()-lastPcPoll<TimeUnit.SECONDS.toNanos(25);}
     int pcPlayed(){return pcPlayed;}
+    boolean pocketMode(){return pocketMode;}
+    synchronized boolean offerText(String text){if(closed||!pocketMode||!pcOnline()||text==null||text.trim().isEmpty())return false;byte[] value=text.getBytes(StandardCharsets.UTF_8);if(value.length>2048||clips.size()>=6)return false;clips.addLast(new Clip(++sequence,value,true));bytes+=value.length;return true;}
+    private synchronized boolean activeClip(int id){for(Clip clip:clips)if(clip.id==id)return true;return false;}
+    private synchronized void removePlayed(int id){while(!clips.isEmpty()&&clips.peekFirst().id<=id)bytes-=clips.removeFirst().wav.length;}
     String url(){return "http://"+server.getInetAddress().getHostAddress()+":"+server.getLocalPort()+path;}
-    synchronized boolean offer(byte[] data){if(closed||data.length<44||data.length>WavPcm.MAX_BYTES)return false;while(!clips.isEmpty()&&(clips.size()>=12||bytes+data.length>12*1024*1024))bytes-=clips.removeFirst().wav.length;clips.addLast(new Clip(++sequence,data.clone()));bytes+=data.length;return true;}
+    synchronized boolean offer(byte[] data){if(closed||pocketMode||data.length<44||data.length>WavPcm.MAX_BYTES)return false;while(!clips.isEmpty()&&(clips.size()>=12||bytes+data.length>12*1024*1024))bytes-=clips.removeFirst().wav.length;clips.addLast(new Clip(++sequence,data.clone(),false));bytes+=data.length;return true;}
     int received(){return received.get();}
     int lastPlayed(){return lastPlayed;}
     boolean listenerOnline(){return lastPollNanos!=0&&System.nanoTime()-lastPollNanos<TimeUnit.SECONDS.toNanos(8);}
@@ -83,12 +87,20 @@ final class LanAudioServer implements AutoCloseable {
             synchronized(this){if(!paired){reply(out,"403 Forbidden","text/plain",new byte[0],"");return;}}
             lastPcPoll=System.nanoTime();target=path+target.substring((path+"pc-").length());
         }
+        if(pc&&target.equals(path+"engine?name=pocket")){
+            synchronized(this){if(sequence!=0){reply(out,"409 Conflict","text/plain",new byte[0],"");return;}pocketMode=true;}
+            reply(out,"204 No Content","text/plain",new byte[0],"");return;
+        }
+        if(pc&&target.startsWith(path+"valid?id=")){
+            int id;try{id=Integer.parseInt(target.substring((path+"valid?id=").length()));}catch(NumberFormatException e){reply(out,"400 Bad Request","text/plain",new byte[0],"");return;}
+            reply(out,activeClip(id)?"204 No Content":"410 Gone","text/plain",new byte[0],"");return;
+        }
         if(target.equals(path)){reply(out,"200 OK","text/html; charset=utf-8",PAGE.getBytes(StandardCharsets.UTF_8),"");return;}
         if(target.equals(path+"cursor")){lastPollNanos=System.nanoTime();reply(out,"200 OK","text/plain",Integer.toString(cursor()).getBytes(StandardCharsets.US_ASCII),"");return;}
         if(target.startsWith(path+"ack?id=")){int id;try{id=Integer.parseInt(target.substring((path+"ack?id=").length()));}catch(NumberFormatException e){reply(out,"400 Bad Request","text/plain",new byte[0],"");return;}
-            acknowledge(id);if(pc&&id>0&&id<=cursor())pcPlayed=Math.max(pcPlayed,id);lastPollNanos=System.nanoTime();reply(out,"204 No Content","text/plain",new byte[0],"");return;}
+            acknowledge(id);if(pc&&id>0&&id<=cursor()){pcPlayed=Math.max(pcPlayed,id);if(pocketMode)removePlayed(id);}lastPollNanos=System.nanoTime();reply(out,"204 No Content","text/plain",new byte[0],"");return;}
         if(target.startsWith(path+"next?after=")){int after;try{after=Integer.parseInt(target.substring((path+"next?after=").length()));if(after<0)throw new NumberFormatException();}catch(NumberFormatException e){reply(out,"400 Bad Request","text/plain",new byte[0],"");return;}
-            lastPollNanos=System.nanoTime();Clip c=next(after);if(c==null)reply(out,"204 No Content","text/plain",new byte[0],"");else{reply(out,"200 OK","audio/wav",c.wav,"X-Phrase: "+c.id+"\r\n");received.incrementAndGet();}return;}
+            lastPollNanos=System.nanoTime();Clip c=next(after);if(c==null||c.text&&!pc)reply(out,"204 No Content","text/plain",new byte[0],"");else{reply(out,"200 OK",c.text?"text/plain; charset=utf-8":"audio/wav",c.wav,"X-Phrase: "+c.id+"\r\n");received.incrementAndGet();}return;}
         reply(out,"404 Not Found","text/plain",new byte[0],"");
     }
     private void reply(OutputStream out,String code,String type,byte[] payload,String extra)throws IOException{

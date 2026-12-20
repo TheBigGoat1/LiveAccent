@@ -48,4 +48,53 @@ class BridgeTest(unittest.TestCase):
             server.shutdown()
         self.assertTrue(writes)
         self.assertLess(calls.index('drained'),calls.index(token+'pc-ack?id=1'))
+    def test_expressive_stream_and_ack(self):
+        stop=threading.Event();calls=[];writes=[];token='/0123456789abcdef0123456789abcdef/'
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self,*args):pass
+            def do_GET(self):
+                calls.append(self.path)
+                if self.path==token+'pc-engine?name=pocket':code=204;body=b''
+                elif self.path==token+'pc-cursor':code=200;body=b'0'
+                elif self.path==token+'pc-next?after=0':code=200;body=b'Hello!'
+                elif self.path==token+'pc-valid?id=1':code=204;body=b''
+                elif self.path==token+'pc-ack?id=1':code=204;body=b'';stop.set()
+                else:code=404;body=b''
+                self.send_response(code);self.send_header('Content-Type','text/plain; charset=utf-8')
+                self.send_header('X-Phrase','1');self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body)
+        class Voice:
+            rate=24000
+            def chunks(self,text):
+                assert text=='Hello!'
+                yield b'\x10\x00'*240
+                assert writes, 'Audio must start before full synthesis'
+                yield b'\x20\x00'*240
+        class Device:
+            def __init__(self,**kw):pass
+            def __enter__(self):return self
+            def __exit__(self,*a):pass
+            def write(self,pcm):writes.append(pcm)
+            def stop(self):calls.append('drained')
+            def abort(self):calls.append('aborted')
+        with ThreadingHTTPServer(('127.0.0.1',0),Handler) as server:
+            t=threading.Thread(target=server.serve_forever,daemon=True);t.start()
+            Receiver(f'http://127.0.0.1:{server.server_port}'+token,1,48000,2,stop,lambda _:None,Device,Voice()).run()
+            server.shutdown()
+        self.assertGreaterEqual(len(writes),2)
+        self.assertLess(calls.index('drained'),calls.index(token+'pc-ack?id=1'))
+    def test_expressive_cancelled_before_playback(self):
+        class Voice:
+            rate=24000
+            def chunks(self,text):
+                raise AssertionError('cancelled speech must not synthesize')
+        calls=[]
+        class Device:
+            def __init__(self,**kw):pass
+            def __enter__(self):return self
+            def __exit__(self,*a):pass
+            def abort(self):calls.append('aborted')
+        r=Receiver('http://127.0.0.1:1234/',1,24000,1,threading.Event(),lambda _:None,Device,Voice())
+        with patch.object(r,'active',return_value=False):
+            self.assertFalse(r.play_text(1,'Hello'))
+        self.assertEqual(calls,['aborted'])
 if __name__=='__main__':unittest.main()

@@ -29,6 +29,8 @@ final class VoiceEngine {
         void queue(int pending,boolean listening);
         void deliver(File wav,java.util.function.Consumer<Boolean> result);
         void flushRemote();
+        boolean pcVoiceReady();
+        void deliverText(String text,java.util.function.Consumer<Boolean> result);
     }
     final Handler main=new Handler(Looper.getMainLooper());
     final Context context;
@@ -36,7 +38,7 @@ final class VoiceEngine {
     final PhraseQueue pending=new PhraseQueue(3);
     final TranslationBridge translation=new TranslationBridge();
     final NeuralVoice neural;
-    boolean systemMaleConfirmed;
+    boolean systemMaleConfirmed,pcSession;
     int voiceConfig;
     TextToSpeech tts;
     SpeechRecognizer recognizer;
@@ -68,7 +70,8 @@ final class VoiceEngine {
     boolean needsTranslation(){return StudioConfig.needsTranslation(input,accent);}
     boolean languageReady(){return !needsTranslation()||translation.prepared;}
     boolean neuralMode(){return VoiceProfiles.neural(accent);}
-    boolean maleReady(){return neuralMode()&&ready||!neuralMode()&&ready&&systemMaleConfirmed;}
+    boolean liveVoiceReady(){return route==7&&listener.pcVoiceReady()||ready;}
+    boolean maleReady(){return route==7&&listener.pcVoiceReady()||neuralMode()&&ready||!neuralMode()&&ready&&systemMaleConfirmed;}
     String profileLabel(){return VoiceProfiles.label(accent,preferredVoice);}
     void configureVoice(){
         if(closed)return;
@@ -105,7 +108,7 @@ final class VoiceEngine {
         neural.prepare(true,v->{if(config==voiceConfig&&!closed){listener.status("Preparing male voice",v);listener.changed();}},ok->{if(config==voiceConfig&&!closed){ready=ok;voiceStatus();}});listener.changed();
     }
     void prepareLanguages(){
-        if(closed||running()||!ready||languageReady()||preparing)return;
+        if(closed||running()||!liveVoiceReady()||languageReady()||preparing)return;
         preparing=true;listener.status("Preparing languages","Connect to Wi-Fi. The language model download may take a few minutes.");listener.changed();
         int ticket=epoch;
         try{translation.prepare(ok->main.post(()->{
@@ -118,10 +121,10 @@ final class VoiceEngine {
     boolean hasPending(){return busy||pending.size()>0;}
     void start(){
         if(closed||running()||preparing)return;
-        if(!ready){if(neuralMode())prepareMaleVoice();else listener.status("Voice not ready","Open Settings and select an installed voice.");return;}
+        if(!liveVoiceReady()){if(neuralMode())prepareMaleVoice();else listener.status("Voice not ready","Open Settings and select an installed voice.");return;}
         if(!maleReady()&&route!=0){listener.status("Confirm male voice first","Audition the voice, then confirm its sound in Settings.");return;}
         if(!languageReady()){prepareLanguages();return;}
-        epoch++;testOnly=false;active=true;failures=0;phrases=0;pending.clear();listener.metrics(-1,0);listener.output("",needsTranslation());notifyState();listen();
+        epoch++;pcSession=route==7&&listener.pcVoiceReady();testOnly=false;active=true;failures=0;phrases=0;pending.clear();listener.metrics(-1,0);listener.output("",needsTranslation());notifyState();listen();
     }
     void notifyState(){listener.queue(pending.size()+(busy?1:0),listening);listener.changed();}
     void disposeRecognizer(){if(recognizer!=null){SpeechRecognizer old=recognizer;recognizer=null;try{old.cancel();old.destroy();}catch(Exception ignored){}}}
@@ -189,18 +192,18 @@ final class VoiceEngine {
         if(!languageReady()){prepareLanguages();return;}
         if(text.trim().isEmpty())text=StudioConfig.language(input).equals("en")?"Hello! Welcome to my live stream. This is LiveAccent.":"";
         if(text.isEmpty()){listener.status("Type a sample first","Enter a short phrase in the spoken-language transcript box.");return;}
-        pending.offer(text,SystemClock.elapsedRealtime());pump();
+        pcSession=false;pending.offer(text,SystemClock.elapsedRealtime());pump();
     }
     void sendTest(String text){
-        if(closed||running()||!ready||!maleReady()||!languageReady()||!StudioConfig.remote(route))return;
+        if(closed||running()||!liveVoiceReady()||!maleReady()||!languageReady()||!StudioConfig.remote(route))return;
         if(text.trim().isEmpty())text=StudioConfig.language(input).equals("en")?"This is LiveAccent. This is the generated male voice test.": "";
         if(text.isEmpty()){listener.status("Type a test phrase","Enter sample words in the source-language transcript.");return;}
-        epoch++;active=true;testOnly=true;phrases=0;pending.offer(text,SystemClock.elapsedRealtime());pump();
+        epoch++;pcSession=route==7&&listener.pcVoiceReady();active=true;testOnly=true;phrases=0;pending.offer(text,SystemClock.elapsedRealtime());pump();
     }
     void pump(){
         if(closed||busy)return;
         final PhraseQueue.Phrase phrase=pending.poll();if(phrase==null){finishSessionIfIdle();return;}
-        if(!ready||!languageReady()){fail("Voice not ready","Prepare languages and select an installed voice.");return;}
+        if(!(active&&pcSession?listener.pcVoiceReady():ready)||!languageReady()){fail("Voice not ready","Prepare languages and select an installed voice.");return;}
         busy=true;renderStart=SystemClock.elapsedRealtime();phraseEnd=phrase.endedAt;notifyState();
         final int ticket=epoch;final String id="phrase-"+(++sequence);renderId=id;
         main.postDelayed(()->{if(ticket==epoch&&busy&&id.equals(renderId)&&player==null)fail("Voice preparation timed out","Try a local voice or a shorter phrase.");},25000);
@@ -216,6 +219,13 @@ final class VoiceEngine {
     boolean currentRender(int ticket,String id){return !closed&&ticket==epoch&&busy&&id.equals(renderId);}
     void synthesize(String text,String id,boolean translated){
         listener.output(text,translated);
+        if(active&&pcSession){
+            if(!listener.pcVoiceReady()){fail("PC voice disconnected","Reconnect the expressive PC engine.");return;}
+            final int ticket=epoch;
+            if(!listening)listener.status("Sending text to expressive voice","The PC generates only AI speech.");
+            listener.deliverText(text,accepted->{if(!currentRender(ticket,id))return;if(!accepted){fail("PC voice queue unavailable","Pause or reconnect the PC voice.");return;}phrases++;listener.metrics(SystemClock.elapsedRealtime()-phraseEnd,phrases);finishPhrase();});
+            return;
+        }
         if(!listening)listener.status("Generating AI voice","Preparing transformed speech.");
         if(rendered!=null)rendered.delete();
         rendered=new File(context.getCacheDir(),"voice-"+epoch+"-"+sequence+".wav");
@@ -265,7 +275,7 @@ final class VoiceEngine {
         notifyState();
     }
     void stop(){
-        epoch++;generation++;neural.cancelRender();testOnly=false;active=false;busy=false;listening=false;renderId="";pending.clear();main.removeCallbacksAndMessages(null);
+        epoch++;generation++;neural.cancelRender();pcSession=false;testOnly=false;active=false;busy=false;listening=false;renderId="";pending.clear();main.removeCallbacksAndMessages(null);
         disposeRecognizer();releasePlayer();if(tts!=null)tts.stop();if(rendered!=null){rendered.delete();rendered=null;}
         listener.flushRemote();listener.meter(0);listener.status(ready?"Ready to speak":"Voice not ready","Session stopped.");notifyState();
         if(preparing){preparing=false;try{translation.configure(input,accent);}catch(Exception ignored){}}

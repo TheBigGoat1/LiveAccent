@@ -10,6 +10,7 @@ import urllib.error
 import urllib.request
 import urllib.parse
 import wave
+import sys
 
 MAX_WAV = 4 * 1024 * 1024
 
@@ -67,25 +68,79 @@ def wav_to_pcm(data, rate, channels):
         pcm=audioop.tostereo(pcm,2,1,1)
     return pcm
 
+def convert_pcm(pcm, source_rate, rate, channels, state):
+    if len(pcm)%2:
+        raise ValueError('Incomplete PCM sample')
+    if source_rate!=rate:
+        pcm,state=audioop.ratecv(pcm,2,1,source_rate,rate,state)
+    if channels==2:
+        pcm=audioop.tostereo(pcm,2,1,1)
+    return pcm,state
+
 class Receiver:
-    def __init__(self,base,output,rate,channels,stop,notice,audio_factory):
+    def __init__(self,base,output,rate,channels,stop,notice,audio_factory,pocket=None):
         self.base,self.output,self.rate,self.channels=base,output,rate,channels
         self.stop,self.notice,self.audio_factory=stop,notice,audio_factory
+        self.pocket=pocket
+
+    def active(self,seq):
+        try:
+            status,_,_=get(self.base+f'pc-valid?id={seq}',64)
+            return status==204
+        except urllib.error.HTTPError as e:
+            if e.code==410:return False
+            raise
+
+    def play_text(self,seq,text):
+        if not self.pocket or not text.strip() or len(text.encode('utf-8'))>2048:
+            raise ValueError('Invalid expressive speech request')
+        start=time.monotonic();check=start;state=None;first=True
+        with self.audio_factory(samplerate=self.rate,channels=self.channels,dtype='int16',device=self.output) as stream:
+            if not self.active(seq):stream.abort();return False
+            for source in self.pocket.chunks(text):
+                if self.stop.is_set():stream.abort();return False
+                if time.monotonic()-check>=.25:
+                    if not self.active(seq):stream.abort();return False
+                    check=time.monotonic()
+                pcm,state=convert_pcm(source,self.pocket.rate,self.rate,self.channels,state)
+                if first:
+                    self.notice(f'Expressive AI phrase #{seq} • first audio {time.monotonic()-start:.2f}s')
+                    first=False
+                step=1024*self.channels*2
+                for i in range(0,len(pcm),step):
+                    if self.stop.is_set():stream.abort();return False
+                    stream.write(pcm[i:i+step])
+            if first:raise ValueError('Voice model returned no audio')
+            if not self.active(seq):stream.abort();return False
+            stream.stop()
+        return not self.stop.is_set()
 
     def run(self):
+        if self.pocket:
+            get(self.base+'pc-engine?name=pocket',64)
         _,_,data=get(self.base+'pc-cursor',64)
         last=int(data)
-        self.notice('Connected • waiting for AI speech')
+        self.notice('Connected • expressive Pocket TTS ready' if self.pocket else 'Connected • waiting for AI speech')
         while not self.stop.is_set():
             status,h,wav=get(self.base+f'pc-next?after={last}')
             if status==204:
                 self.stop.wait(.12)
                 continue
-            if status!=200 or h.get('Content-Type','').split(';')[0]!='audio/wav':
+            kind=h.get('Content-Type','').split(';')[0]
+            if status!=200 or kind not in ('audio/wav','text/plain'):
                 raise ValueError('Invalid audio from phone')
             seq=int(h['X-Phrase'])
             if seq<=last:
                 raise ValueError('Invalid audio sequence')
+            if self.pocket:
+                if kind!='text/plain':raise ValueError('Expressive voice needs LiveAccent v0.12 or newer and American English')
+                played=self.play_text(seq,wav.decode('utf-8'))
+                last=seq
+                if not played:continue
+                get(self.base+f'pc-ack?id={seq}',64)
+                self.notice(f'AI phrase #{seq} delivered • confirm LIVE Studio meter')
+                continue
+            if kind!='audio/wav':raise ValueError('Choose the Expressive PC launcher for text synthesis')
             pcm=wav_to_pcm(wav,self.rate,self.channels)
             self.notice(f'Playing generated phrase #{seq} into selected output')
             with self.audio_factory(samplerate=self.rate,channels=self.channels,dtype='int16',device=self.output) as stream:
@@ -106,13 +161,16 @@ def main():
     from tkinter import ttk, messagebox
     import webbrowser
     import sounddevice as sd
-    root=tk.Tk();root.title('LiveAccent • TikTok LIVE Studio Bridge');root.geometry('650x570');root.minsize(590,540)
+    root=tk.Tk();root.title('LiveAccent • TikTok LIVE Studio Bridge');root.geometry('700x640');root.minsize(625,610)
     root.configure(bg='#101426')
     style=ttk.Style(root);style.theme_use('clam')
     style.configure('TFrame',background='#101426');style.configure('TLabel',background='#101426',foreground='#e8edf9',font=('Segoe UI',11));style.configure('TButton',font=('Segoe UI',11,'bold'),padding=8);style.configure('TCheckbutton',background='#101426',foreground='#e8edf9',font=('Segoe UI',10))
     panel=ttk.Frame(root,padding=22);panel.pack(fill='both',expand=True)
     tk.Label(panel,text='LiveAccent',font=('Segoe UI',28,'bold'),fg='#53f2d8',bg='#101426').pack(anchor='w')
     ttk.Label(panel,text='Phone AI speech → virtual audio cable → TikTok LIVE Studio',wraplength=600).pack(anchor='w',pady=(0,16))
+    expressive='--pocket' in sys.argv
+    pocket=None
+    ttk.Label(panel,text='Expressive mode • Michael (American English) • local CPU' if expressive else 'Standard mode • phone-generated audio',wraplength=620).pack(anchor='w',pady=(0,6))
     address=tk.StringVar();code=tk.StringVar();selected=tk.StringVar();status=tk.StringVar(value='Start PC bridge on your phone first.')
     devices={};events=queue.Queue();stop=threading.Event();worker=None
     def field(label,var):
@@ -141,7 +199,7 @@ def main():
     ttk.Checkbutton(panel,text='LIVE Studio physical microphone and other audio sources are muted',variable=confirmed).pack(anchor='w',pady=9)
     def show(message):events.put(message)
     def start():
-        nonlocal worker,stop
+        nonlocal worker,stop,pocket
         if worker and worker.is_alive():return
         if selected.get() not in devices:messagebox.showerror('Output required','Choose the virtual audio cable output.');return
         if not confirmed.get():messagebox.showwarning('Before connecting','Mute physical microphone and other audio sources in LIVE Studio. Then confirm.');return
@@ -158,7 +216,15 @@ def main():
         status.set('Pairing with phone…')
         def work():
             try:
-                receiver=Receiver(pair(a,c),idx,rate,channels,current,show,sd.RawOutputStream)
+                nonlocal pocket
+                if expressive and pocket is None:
+                    show('Loading Pocket TTS and Michael voice. First launch downloads model files; please wait…')
+                    from pocket_voice import PocketVoice
+                    candidate=PocketVoice();candidate.warm()
+                    if current.is_set():return
+                    pocket=candidate
+                if current.is_set():return
+                receiver=Receiver(pair(a,c),idx,rate,channels,current,show,sd.RawOutputStream,pocket if expressive else None)
                 receiver.run()
             except Exception as e:
                 if not current.is_set():show('Stopped: '+str(e)+'. Restart phone bridge if pairing expired.')
@@ -181,10 +247,23 @@ def main():
             else:status.set(v)
         root.after(100,poll)
     def close():stop.set();root.destroy()
+    if expressive:
+        status.set('Prepare the voice model before starting a phone pairing code.')
+        start_btn.configure(state='disabled')
+        def prepare():
+            nonlocal pocket
+            try:
+                from pocket_voice import PocketVoice
+                events.put('Preparing local Pocket TTS • first use downloads weights…')
+                candidate=PocketVoice();candidate.warm();pocket=candidate
+                events.put('Voice prepared • start PC bridge on phone, then enter pairing code.')
+            except Exception as e:
+                events.put('Pocket TTS setup failed: '+str(e))
+            finally:events.put(None)
+        worker=threading.Thread(target=prepare,daemon=True);worker.start()
     root.protocol('WM_DELETE_WINDOW',close);refresh();root.after(100,poll);root.mainloop()
 
 if __name__=='__main__':
-    import sys
     if '--self-test' in sys.argv:
         import sounddevice as sd
         assert sd.get_portaudio_version()[0]>0

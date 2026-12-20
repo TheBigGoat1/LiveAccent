@@ -61,4 +61,22 @@ public class TransportTest {
             HttpURLConnection ack=get(receiver.url()+"pc-ack?id=1");assertEquals(204,ack.getResponseCode());ack.disconnect();assertEquals(1,receiver.pcPlayed());
         }
     }
+    @Test public void expressiveTextOnlyAndCancel() throws Exception {
+        try(LanAudioServer server=new LanAudioServer(InetAddress.getByName("127.0.0.1"))){
+            String base=server.url();
+            assertFalse(server.offerText("hello"));
+            HttpURLConnection forbidden=get(base+"pc-engine?name=pocket");assertEquals(403,forbidden.getResponseCode());forbidden.disconnect();
+            HttpURLConnection pair=get("http://"+server.address()+"/pair?code="+server.pairingCode());assertEquals(200,pair.getResponseCode());pair.getInputStream().close();pair.disconnect();
+            HttpURLConnection mode=get(base+"pc-engine?name=pocket");assertEquals(204,mode.getResponseCode());mode.disconnect();assertTrue(server.pocketMode());
+            assertFalse(server.offer(wave((short)17)));
+            assertTrue(server.offerText("Hello!"));assertFalse(server.offerText(" "));
+            HttpURLConnection hidden=get(base+"next?after=0");assertEquals(204,hidden.getResponseCode());hidden.disconnect();
+            HttpURLConnection text=get(base+"pc-next?after=0");assertEquals(200,text.getResponseCode());assertTrue(text.getContentType().startsWith("text/plain"));assertEquals("Hello!",new String(text.getInputStream().readAllBytes(),java.nio.charset.StandardCharsets.UTF_8));text.disconnect();
+            HttpURLConnection active=get(base+"pc-valid?id=1");assertEquals(204,active.getResponseCode());active.disconnect();
+            server.clear();HttpURLConnection cancelled=get(base+"pc-valid?id=1");assertEquals(410,cancelled.getResponseCode());cancelled.disconnect();
+            assertTrue(server.offerText("Next phrase"));
+            HttpURLConnection ack=get(base+"pc-ack?id=2");assertEquals(204,ack.getResponseCode());ack.disconnect();assertEquals(2,server.pcPlayed());
+            HttpURLConnection removed=get(base+"pc-valid?id=2");assertEquals(410,removed.getResponseCode());removed.disconnect();
+        }
+    }
 }

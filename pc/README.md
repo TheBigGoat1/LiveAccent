@@ -15,3 +15,13 @@ This does not modify the TikTok app. It plays the phone's generated speech into 
 PC app and phone bridge do not transmit phone video. PC LIVE Studio can use a PC webcam or its supported screen/camera source. Audio transport is over trusted local Wi-Fi (HTTP, one-time code). Do not use public Wi-Fi. A playback acknowledgment means the Windows output completed, not that a TikTok viewer heard it. You must confirm actual LIVE Studio routing. Voice conversion is phrase-based, not yet continuous or lip-synchronized.
 
 Developer launch (Windows with Python 3.11): `pip install -r requirements.txt`, then `python bridge.py`.
+
+
+## Expressive voice mode (v0.12+)
+
+- On Windows 64-bit install Python 3.11 from https://www.python.org/downloads/ (the Python launcher must be present). Extract the complete PC package.
+- Double-click **Start Expressive Voice.cmd**. It creates a private Python environment, installs pinned Pocket TTS 4.0.1 and sounddevice, then opens the bridge. First installation/model loading requires Internet and may use significant disk space. Wait until the model is ready before generating the phone pairing code.
+- In LiveAccent select **American English** as output, connect Windows LIVE Studio, then enter the phone pairing code. The PC announces expressive readiness; phone neural voice download is not required for this mode. Tap **Send AI voice test** and audition the actual PC output through LIVE Studio. The phone sends UTF-8 recognized/translated text over trusted private Wi-Fi, not its original microphone audio. The PC generates and plays streaming PCM from Pocket TTS's built-in Michael (American) voice. The standard EXE remains the phone-generated WAV receiver; do not mix the two modes.
+- VB-CABLE and LIVE Studio configuration remains the same. Keep LiveAccent foreground; the separate Open TikTok button does not inject audio into TikTok's microphone. Never go LIVE without a remote listener test.
+- This reduces model synthesis wait, but recognized text still arrives phrase-by-phrase. PC speed, phone ASR and network latency vary. Voice model loads locally; no paid API or account is intended for the published built-in profile. No cloning of a person's voice is needed.
+- Attribution: Pocket TTS by Kyutai (https://github.com/kyutai-labs/pocket-tts; model CC BY 4.0); built-in Michael derives from University of Edinburgh CSTR VCTK corpus p360 (https://datashare.ed.ac.uk/handle/10283/3443), via https://huggingface.co/kyutai/tts-voices. Audition for accent and naturalness before broadcast.
