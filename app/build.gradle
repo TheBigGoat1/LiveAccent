@@ -1,2 +1,2 @@
 plugins { id 'com.android.application' }
-android { namespace 'com.liveaccent.studio'; compileSdk 35; defaultConfig { applicationId 'com.liveaccent.studio'; minSdk 26; targetSdk 35; versionCode 5; versionName '0.6.1' } }
+android { namespace 'com.liveaccent.studio'; compileSdk 35; defaultConfig { applicationId 'com.liveaccent.studio'; minSdk 26; targetSdk 35; versionCode 6; versionName '0.7.0' } }
