@@ -717,7 +717,7 @@ public class MainActivity extends ComponentActivity implements VoiceEngine.Liste
                         .setNegativeButton("Open TikTok",(a,b)->launchTikTok(false)).setPositiveButton("Screen share ended — continue",(a,b)->chooseRoute(7)));break;
                     case 4:if(liveAction.isEnabled())liveAction();else Toast.makeText(this,"Wait for the current check to finish, or end the test.",Toast.LENGTH_LONG).show();break;
                 }
-            }).setNegativeButton("Close",null));
+            })).setNegativeButton("Close",null));
     }
     void checkScreenMic(){
         if(!resumed||!phonePermissions()||!screenAudioArmed||!screenSampleConfirmed||engine.running()||screenMicProbe!=null)return;
@@ -756,6 +756,7 @@ public class MainActivity extends ComponentActivity implements VoiceEngine.Liste
         if(engine.running())engine.stop();
         if(resumeChecklist){
             resetScreenChecks();screenAudioArmed=false;navigationReturned=false;
+            if(cameraWanted){cameraWanted=false;closeCamera();updateCameraFrame();}
             Toast.makeText(this,"Create (+) → LIVE → Mobile Gaming. Device audio ON, mic OFF. Return via Recent apps.",Toast.LENGTH_LONG).show();
         }
         returnFromTikTok=resumeChecklist;
@@ -845,7 +846,7 @@ public class MainActivity extends ComponentActivity implements VoiceEngine.Liste
     @Override public void onRequestPermissionsResult(int r,String[] p,int[] g){super.onRequestPermissionsResult(r,p,g);if(r==16){if(!phonePermissions())screenDiagnostic="Camera and microphone are required. Use the next step to retry or open app permissions.";refreshLiveFlow();return;}if(g.length==0||g[0]!=PackageManager.PERMISSION_GRANTED){if(r==11)status("Microphone permission denied","Enable microphone in Android app permissions.");if(r==12||r==13||r==14||r==15)cameraState.setText("PERMISSION DENIED");return;}if(r==11){if(remoteReady()&&LiveSetupFlow.canStart(flowState()))engine.start();else focusLive();}if(r==15)startCameraShare();if(r==13&&LiveSetupFlow.next(flowState())==LiveSetupFlow.Step.ENTER_KEY)directDialog();if(r==14)openCreator();if(r==12){cameraWanted=true;updateCameraFrame();bindCamera();}}
     @Override protected void onSaveInstanceState(Bundle out){out.putBoolean("returnFromTikTok",returnFromTikTok);super.onSaveInstanceState(out);}
     @Override protected void onResume(){super.onResume();resumed=true;if(cameraWanted)bindCamera();if(returnFromTikTok){returnFromTikTok=false;navigationReturned=true;ui.post(()->{if(resumed&&!destroyed&&engine.route==1){refreshLiveFlow();focusLive();if(LiveSetupFlow.next(flowState())==LiveSetupFlow.Step.CONFIRM_TIKTOK)screenChecklist();}});}refreshLiveFlow();}
-    @Override protected void onStop(){resumed=false;phonePrepRequested=false;resetScreenChecks();screenAudioArmed=false;viewerConfirmed=false;if(creator!=null)exitCreator();stopRemote();closeCamera();if(engine!=null&&(engine.running()||engine.preparing))engine.stop();super.onStop();}
+    @Override protected void onStop(){resumed=false;phonePrepRequested=false;resetScreenChecks();screenAudioArmed=false;viewerConfirmed=false;if(creator!=null)exitCreator();stopRemote();closeCamera();if(engine!=null&&engine.route==1){cameraWanted=false;updateCameraFrame();}if(engine!=null&&(engine.running()||engine.preparing))engine.stop();super.onStop();}
     @Override protected void onDestroy(){destroyed=true;stopRemote();ui.removeCallbacksAndMessages(null);broadcast.close();delivery.shutdownNow();closeCamera();cameraAnalysis.shutdownNow();resetScreenChecks();micChecks.shutdownNow();if(engine!=null)engine.close();super.onDestroy();}
     final class WaveView extends View {
         final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);final float[] values=new float[44];
