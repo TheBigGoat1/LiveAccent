@@ -35,7 +35,7 @@ public class MainActivity extends ComponentActivity implements VoiceEngine.Liste
     FrameLayout cameraFrame;
     LinearLayout root, transcriptPanel;
     ProcessCameraProvider provider;
-    Camera camera;
+    androidx.camera.core.Camera camera;
     boolean cameraWanted, front=true, fit=false, resumed=false, destroyed=false;
     int cameraGeneration=0;
     Dialog settings;
