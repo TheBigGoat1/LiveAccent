@@ -47,7 +47,8 @@ public class MainActivity extends ComponentActivity implements VoiceEngine.Liste
     boolean cameraWanted, front=true, fit=false, resumed=false, destroyed=false;
     int cameraGeneration=0;
     Dialog settings;
-    TextView liveBadge,liveAction,liveInfo,copyLink;
+    TextView liveBadge,liveAction,liveInfo,copyLink,pcTestButton,tiktokButton;
+    boolean screenAudioArmed;
     final android.os.Handler ui=new android.os.Handler(android.os.Looper.getMainLooper());
     final java.util.concurrent.ExecutorService delivery=java.util.concurrent.Executors.newSingleThreadExecutor();
     volatile LanAudioServer lan;
@@ -56,7 +57,7 @@ public class MainActivity extends ComponentActivity implements VoiceEngine.Liste
     boolean connecting, directActive, releasing, restoreCamera;
     volatile int remoteGeneration;
     boolean remoteActive(){return connecting||directActive||lan!=null||releasing;}
-    boolean remoteReady(){return engine.route==2?directActive&&broadcast.isConnected():engine.route==6?lan!=null:true;}
+    boolean remoteReady(){return engine.route==2?directActive&&broadcast.isConnected():engine.route==7?lan!=null&&lan.pcOnline():engine.route==6?lan!=null:engine.route==1?screenAudioArmed:true;}
 
     int dp(float v){return Math.round(v*getResources().getDisplayMetrics().density);}
     @Override public void onCreate(Bundle b){
@@ -87,10 +88,10 @@ public class MainActivity extends ComponentActivity implements VoiceEngine.Liste
     void applyPrefs(){
         engine.route=StudioConfig.clampIndex(prefs.getInt("route",0),StudioConfig.ROUTES.length);
         engine.accent=prefs.getString("accent","en-US");engine.input=prefs.getString("input","en-US");
-        engine.preferredVoice=prefs.getString("voice","");engine.repeat=prefs.getBoolean("repeat",true);
-        engine.fast=prefs.getBoolean("fast",true);engine.monitor=prefs.getBoolean("monitor",true);engine.offline=prefs.getBoolean("offline",false);
+        engine.preferredVoice=prefs.getString("voice","");engine.systemMaleConfirmed=prefs.getString("maleConfirmed","").equals(engine.accent+"|"+engine.preferredVoice)&&!engine.preferredVoice.isEmpty();engine.repeat=prefs.getBoolean("repeat",true);
+        engine.fast=prefs.getBoolean("fast",true);engine.monitor=engine.route!=7&&prefs.getBoolean("monitor",true);engine.offline=prefs.getBoolean("offline",false);
         engine.speed=prefs.getFloat("speed",1f);engine.pitch=prefs.getFloat("pitch",1f);
-        if(engine.initialized)engine.configureVoice();
+        if(engine.initialized||engine.neuralMode())engine.configureVoice();
     }
     GradientDrawable gradient(int a,int b,int radius){GradientDrawable d=new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{a,b});d.setCornerRadius(dp(radius));return d;}
     GradientDrawable shape(int color,int radius,int stroke){GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(dp(radius));if(stroke!=0)d.setStroke(dp(1),stroke);return d;}
@@ -133,12 +134,14 @@ public class MainActivity extends ComponentActivity implements VoiceEngine.Liste
         LinearLayout metrics=row();latency=text("Voice prep —",12,VIOLET,true);count=text("0 phrases",12,CYAN,true);weighted(metrics,latency);metrics.addView(count);full(voiceCard,metrics);queueText=text("Mic idle • queue 0",12,MUTED,false);gap(voiceCard,5);full(voiceCard,queueText);gap(voiceCard,12);
         startButton=action("▶   Start speaking",WHITE,BLUE,()->toggleSpeaking());startButton.setTextSize(17);startButton.setMinHeight(dp(58));primaryBackground(startButton,false);full(voiceCard,startButton);
         gap(voiceCard,9);
-        prepareButton=action("Prepare languages over Wi-Fi",CYAN,0xff263551,()->{if(engine!=null)engine.prepareLanguages();});prepareButton.setVisibility(View.GONE);full(voiceCard,prepareButton);
+        prepareButton=action("Prepare male voice",CYAN,0xff263551,()->{if(engine!=null){if(engine.neuralMode()&&!engine.ready)engine.prepareMaleVoice();else engine.prepareLanguages();}});prepareButton.setVisibility(View.GONE);full(voiceCard,prepareButton);
         previewButton=action("♪   Hear AI voice",CYAN,0xff22334d,()->{if(engine!=null)engine.preview(transcript.getText().toString());});full(voiceCard,previewButton);
         full(root,voiceCard);gap(root,12);
         LinearLayout live=card();LinearLayout lh=row();weighted(lh,text("LIVE connection",18,WHITE,true));liveBadge=text("NOT LIVE",11,PINK,true);lh.addView(liveBadge);full(live,lh);gap(live,6);routeText=text("",14,CYAN,true);full(live,routeText);gap(live,5);
         liveInfo=text("Choose a route in Settings and verify remote audio.",12,MUTED,false);liveInfo.setTextIsSelectable(true);full(live,liveInfo);gap(live,9);
-        liveAction=action("Connect / test",WHITE,0xff573775,()->liveAction());full(live,liveAction);
+        tiktokButton=action("Connect TikTok LIVE",WHITE,0xff573775,()->tiktokSetup());full(live,tiktokButton);gap(live,8);
+        liveAction=action("Connect / test",WHITE,0xff283c6e,()->liveAction());full(live,liveAction);
+        pcTestButton=action("Send AI voice test (no mic)",CYAN,0xff22334d,()->{if(remoteReady()&&engine.maleReady())engine.sendTest(transcript.getText().toString());else status("Connect PC and prepare voice first","Wait for PC connected and male voice ready.");});pcTestButton.setVisibility(View.GONE);full(live,pcTestButton);
         copyLink=action("Copy private listener link",CYAN,0xff22334d,()->{LanAudioServer a=lan;if(a!=null){((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(android.content.ClipData.newPlainText("Private listener",a.url()));Toast.makeText(this,"Private link copied",Toast.LENGTH_SHORT).show();}});copyLink.setVisibility(View.GONE);full(live,copyLink);qrButton=action("Show listener QR",CYAN,0xff22334d,()->showQr());qrButton.setVisibility(View.GONE);full(live,qrButton);
         gap(live,6);full(live,action("Route setup guide  →",CYAN,0xff202744,()->showGuide()));full(root,live);gap(root,12);
 
@@ -160,7 +163,7 @@ public class MainActivity extends ComponentActivity implements VoiceEngine.Liste
         outputCredit=text("Machine Translated by Google",11,MUTED,false);outputCredit.setVisibility(View.GONE);full(transcriptPanel,outputCredit);
         full(root,transcriptPanel);gap(root,12);
 
-        gap(root,15);TextView foot=text("LiveAccent  ·  v0.10.0",11,MUTED,false);foot.setGravity(Gravity.CENTER);full(root,foot);
+        gap(root,15);TextView foot=text("LiveAccent  ·  v0.11.0",11,MUTED,false);foot.setGravity(Gravity.CENTER);full(root,foot);
     }
     void refreshConfig(){
         if(engine==null)return;
@@ -168,14 +171,15 @@ public class MainActivity extends ComponentActivity implements VoiceEngine.Liste
         accentLabel.setText(StudioConfig.ACCENT_NAMES[a]);detail.setText(StudioConfig.ACCENT_NAMES[StudioConfig.accentIndex(engine.input)]+" → "+StudioConfig.ACCENT_NAMES[a]+(engine.needsTranslation()?" • translation":" • synthetic voice"));
         outputText.setText("The generated phrase will appear here.");outputCredit.setVisibility(View.GONE);
         routeText.setText(StudioConfig.ROUTES[engine.route]);
-        if(!remoteActive()){setLive("NOT LIVE",PINK,engine.route==2?"Use your authorized streaming credentials.":engine.route==6?"Test on another device using the same trusted Wi-Fi.":"Follow the route guide to verify what a remote viewer hears.");}
+        if(!remoteActive()){setLive("NOT LIVE",PINK,engine.route==2?"Use your authorized streaming credentials.":engine.route==6?"Test on another device using the same trusted Wi-Fi.":engine.route==7?"Recommended: send generated speech to Windows LIVE Studio." :"Follow the route guide to verify what a remote viewer hears.");}
         transcriptPanel.setVisibility(prefs.getBoolean("hideTranscript",false)?View.GONE:View.VISIBLE);
         changed();
     }
     void toggleSpeaking(){
         if(engine==null)return;if(engine.running()){engine.stop();return;}
+        if(!engine.ready){if(engine.neuralMode())engine.prepareMaleVoice();else status("Voice not ready","Choose an installed voice in Settings.");return;}
         if(!engine.languageReady()){engine.prepareLanguages();return;}
-        if(StudioConfig.remote(engine.route)&&!remoteReady()){status("Connect your receiver first","Use the LIVE connection card, then start speaking.");return;}
+        if((StudioConfig.remote(engine.route)||engine.route==1)&&!remoteReady()){status("Connect or configure audio first","Use Connect TikTok LIVE or the connection card.");return;}
         if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},11);return;}
         engine.start();
     }
@@ -218,13 +222,14 @@ public class MainActivity extends ComponentActivity implements VoiceEngine.Liste
     }
     void setLive(String badge,int color,String info){
         if(destroyed)return;liveBadge.setText(badge);liveBadge.setTextColor(color);liveInfo.setText(info);
-        liveAction.setText(remoteActive()?"End connection":engine!=null&&engine.route==2?"Connect direct stream":engine!=null&&engine.route==6?"Start private Wi-Fi test":"Open route instructions");
-        liveAction.setEnabled(!releasing);copyLink.setVisibility(lan!=null?View.VISIBLE:View.GONE);qrButton.setVisibility(lan!=null?View.VISIBLE:View.GONE);
+        liveAction.setText(remoteActive()?"End connection":engine!=null&&engine.route==2?"Connect direct stream":engine!=null&&engine.route==6?"Start private Wi-Fi test":engine!=null&&engine.route==7?"Start PC bridge":engine!=null&&engine.route==1?"Screen-share microphone checklist":"Open route instructions");
+        liveAction.setEnabled(!releasing);copyLink.setVisibility(lan!=null?View.VISIBLE:View.GONE);qrButton.setVisibility(lan!=null?View.VISIBLE:View.GONE);pcTestButton.setVisibility(lan!=null&&engine!=null&&engine.route==7?View.VISIBLE:View.GONE);
     }
     void liveAction(){
         if(engine==null||releasing)return;
         if(remoteActive()){stopRemote();return;}
-        if(engine.route==6){startLan();return;}
+        if(engine.route==6||engine.route==7){startLan();return;}
+        if(engine.route==1){screenChecklist();return;}
         if(engine.route!=2){showGuide();return;}
         if(checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED){requestPermissions(new String[]{Manifest.permission.CAMERA},13);return;}
         directDialog();
@@ -238,14 +243,19 @@ public class MainActivity extends ComponentActivity implements VoiceEngine.Liste
             ui.post(()->{
                 if(destroyed||!resumed||ticket!=remoteGeneration){if(result!=null)result.close();return;}
                 connecting=false;if(result==null){setLive("NOT CONNECTED",PINK,"Connect both devices to the same trusted Wi-Fi with an IPv4 address.");return;}
-                lan=result;setLive("PRIVATE TEST",CYAN,lan.url()+"\nOpen on the second device → Start listening. Keep LiveAccent open.");
+                lan=result;setLive(engine.route==7?"PC PAIRING":"PRIVATE TEST",CYAN,engine.route==7?"Enter the address and code in the Windows bridge.":lan.url()+"\nOpen on the second device → Start listening. Keep LiveAccent open.");
                 updateLan(ticket);
             });
         });
     }
     void updateLan(int ticket){
         if(destroyed||ticket!=remoteGeneration||lan==null)return;
-        liveInfo.setText(lan.url()+"\n"+(lan.listenerOnline()?"Receiver polling":"Waiting for receiver") +" • audio responses: "+lan.received()+" • last playback acknowledgment: "+(lan.lastPlayed()>0?"#"+lan.lastPlayed():"—"));
+        if(engine.route==7){
+            boolean connected=lan.pcOnline();liveBadge.setText(connected?"PC CONNECTED":"PC PAIRING");liveBadge.setTextColor(connected?CYAN:VIOLET);
+            liveInfo.setText("Phone address: "+lan.address()+"\nPairing code: "+lan.pairingCode()+"\n"+(connected?"PC receiver polling":"Waiting for Windows bridge")+" • delivered: "+(lan.pcPlayed()>0?"#"+lan.pcPlayed():"—")+"\nLIVE Studio: select CABLE Output. Mute physical microphone.");
+            pcTestButton.setEnabled(connected&&engine.maleReady()&&!engine.running());
+            if(!connected&&engine.running())engine.fail("PC connection lost","Restart the PC bridge before continuing.");
+        }else liveInfo.setText(lan.url()+"\n"+(lan.listenerOnline()?"Receiver polling":"Waiting for receiver") +" • audio responses: "+lan.received()+" • last playback acknowledgment: "+(lan.lastPlayed()>0?"#"+lan.lastPlayed():"—"));
         ui.postDelayed(()->updateLan(ticket),1500);
     }
     void directDialog(){
@@ -306,7 +316,7 @@ public class MainActivity extends ComponentActivity implements VoiceEngine.Liste
             try{
                 if(wav.length()>WavPcm.MAX_BYTES||wav.length()<44)throw new java.io.IOException();
                 byte[] data=java.nio.file.Files.readAllBytes(wav.toPath());short[] pcm=WavPcm.decode(data);
-                synchronized(audioLock){if(ticket==remoteGeneration&&audioTicket==audioGeneration)ok=route==6?receiver!=null&&receiver.offer(data):route==2&&broadcast.offer(pcm);}
+                synchronized(audioLock){if(ticket==remoteGeneration&&audioTicket==audioGeneration)ok=(route==6||route==7)?receiver!=null&&(route!=7||receiver.pcOnline())&&receiver.offer(data):route==2&&broadcast.offer(pcm);}
             }catch(Exception ignored){}
             final boolean accepted=ok;ui.post(()->{if(!destroyed)result.accept(accepted&&ticket==remoteGeneration&&audioTicket==audioGeneration);});
         });
@@ -366,6 +376,36 @@ public class MainActivity extends ComponentActivity implements VoiceEngine.Liste
             new android.app.AlertDialog.Builder(this).setTitle("Private listener QR").setView(box).setPositiveButton("Close",null).show();
         }catch(Exception e){Toast.makeText(this,"QR unavailable. Copy the listener link instead.",Toast.LENGTH_SHORT).show();}
     }
+    void chooseRoute(int route){
+        if(remoteActive()){Toast.makeText(this,"End the current connection first",Toast.LENGTH_SHORT).show();return;}
+        if(engine.running())engine.stop();screenAudioArmed=false;
+        engine.route=route;engine.monitor=!StudioConfig.remote(route);engine.repeat=true;
+        prefs.edit().putInt("route",route).putBoolean("monitor",engine.monitor).putBoolean("repeat",true).apply();refreshConfig();
+    }
+    void tiktokSetup(){
+        if(remoteActive()){Toast.makeText(this,"End the current connection before changing routes",Toast.LENGTH_SHORT).show();return;}
+        String[] routes={"Windows LIVE Studio · recommended","Mobile Gaming screen share · experimental","TikTok stream key · direct RTMP","Private listener test"};
+        new android.app.AlertDialog.Builder(this).setTitle("Connect TikTok LIVE").setItems(routes,(d,which)->{
+            if(which==0){chooseRoute(7);new android.app.AlertDialog.Builder(this).setTitle("TikTok LIVE Studio PC bridge").setMessage("1. Install VB-CABLE and open the LiveAccent PC Bridge on Windows.\n2. Connect PC and phone to the same trusted Wi-Fi.\n3. In LIVE Studio select CABLE Output as microphone; mute your physical mic and other audio sources.\n4. Start PC bridge here, enter address and pairing code on PC.\n5. Send AI voice test, verify the audio meter and remote listener. Then tap Start speaking.").setPositiveButton("Start PC bridge",(a,b)->startLan()).setNegativeButton("Later",null).show();}
+            else if(which==1){chooseRoute(1);screenChecklist();}
+            else if(which==2){chooseRoute(2);liveAction();}
+            else{chooseRoute(6);startLan();}
+        }).setNegativeButton("Cancel",null).show();
+    }
+    void screenChecklist(){
+        if(engine.running())engine.stop();
+        LinearLayout box=column();box.setPadding(dp(18),dp(8),dp(18),dp(12));
+        full(box,text("Android cannot replace the TikTok mic. For this test, open Mobile Gaming LIVE in TikTok, enable device sound and mute TikTok's microphone. Return here after starting screen sharing.",14,WHITE,false));
+        Switch media=toggle("TikTok device audio enabled",false),muted=toggle("TikTok physical microphone muted",false);
+        full(box,media);full(box,muted);
+        full(box,text("These settings are manually confirmed, not detected by LiveAccent. Verify from another device before going public; otherwise use the PC bridge.",12,MUTED,false));
+        android.app.AlertDialog d=new android.app.AlertDialog.Builder(this).setTitle("Screen-share audio check").setView(box).setNegativeButton("Cancel",null).setNeutralButton("Open TikTok",(a,b)->openTikTok()).setPositiveButton("Arm test",null).create();
+        d.show();d.getButton(-1).setOnClickListener(v->{if(!media.isChecked()||!muted.isChecked()){Toast.makeText(this,"Confirm both TikTok audio settings",Toast.LENGTH_SHORT).show();return;}screenAudioArmed=true;setLive("TEST ARMED",VIOLET,"Manual settings confirmed. Ask a remote listener whether they hear only generated speech.");d.dismiss();});
+    }
+    void openTikTok(){
+        for(String pkg:new String[]{"com.zhiliaoapp.musically","com.ss.android.ugc.trill"}){android.content.Intent i=getPackageManager().getLaunchIntentForPackage(pkg);if(i!=null){startActivity(i);return;}}
+        Toast.makeText(this,"TikTok app not found. Open TikTok manually.",Toast.LENGTH_LONG).show();
+    }
     void showGuide(){
         if(engine==null)return;
         String title=StudioConfig.ROUTES[engine.route];String guide=StudioConfig.ROUTE_GUIDES[engine.route];
@@ -382,6 +422,7 @@ public class MainActivity extends ComponentActivity implements VoiceEngine.Liste
     Switch toggle(String label,boolean checked){Switch s=new Switch(this);s.setText(label);s.setTextSize(14);s.setTextColor(WHITE);s.setPadding(0,dp(8),0,dp(8));s.setChecked(checked);return s;}
     void showSettings(){
         if(engine==null||settings!=null&&settings.isShowing())return;
+        if(engine.neural.loading){Toast.makeText(this,"Wait for voice pack preparation",Toast.LENGTH_SHORT).show();return;}
         if(remoteActive()){Toast.makeText(this,"End the connection before changing Settings",Toast.LENGTH_SHORT).show();return;}
         if(engine.running()||engine.preparing)engine.stop();
         settings=new Dialog(this,android.R.style.Theme_Material_NoActionBar);ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setBackground(gradient(BG,0xff11152d,0));LinearLayout box=column();box.setPadding(dp(18),dp(14),dp(18),dp(26));scroll.addView(box,new ScrollView.LayoutParams(-1,-2));settings.setContentView(scroll);
@@ -392,17 +433,24 @@ public class MainActivity extends ComponentActivity implements VoiceEngine.Liste
         Spinner accent=spinner(StudioConfig.ACCENT_NAMES,StudioConfig.accentIndex(engine.accent));field(voice,"Output language / accent",accent);
         Spinner voices=spinner(new String[]{"Default installed voice"},0);field(voice,"Voice profile",voices);
         ArrayList<String> ids=new ArrayList<>();
+        Switch maleConfirm=toggle("I auditioned this Android voice and it sounds male",engine.systemMaleConfirmed);full(voice,maleConfirm);
         accent.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
             public void onNothingSelected(AdapterView<?> v){}
             public void onItemSelected(AdapterView<?> p,View v,int i,long id){
-                java.util.Locale locale=StudioConfig.locale(StudioConfig.ACCENTS[i]);ids.clear();ArrayList<String> names=new ArrayList<>();ids.add("");names.add("Automatic • best installed");
+                String selectedAccent=StudioConfig.ACCENTS[i];java.util.Locale locale=StudioConfig.locale(selectedAccent);ids.clear();ArrayList<String> names=new ArrayList<>();
+                boolean neural=VoiceProfiles.neural(selectedAccent);maleConfirm.setVisibility(neural?View.GONE:View.VISIBLE);
+                if(neural){java.util.Collections.addAll(ids,VoiceProfiles.ids(selectedAccent));java.util.Collections.addAll(names,VoiceProfiles.names(selectedAccent));}
+                else {ids.add("");names.add("Automatic • gender unverified");
                 if(engine.initialized&&engine.tts!=null&&engine.tts.getVoices()!=null){
                     List<android.speech.tts.Voice> list=new ArrayList<>(engine.tts.getVoices());list.sort(java.util.Comparator.comparing(android.speech.tts.Voice::isNetworkConnectionRequired).thenComparing(java.util.Comparator.comparingInt(android.speech.tts.Voice::getQuality).reversed()).thenComparing(android.speech.tts.Voice::getName));
                     int local=0,online=0;for(android.speech.tts.Voice a:list)if(StudioConfig.sameVoiceLocale(locale,a.getLocale())){ids.add(a.getName());names.add(a.isNetworkConnectionRequired()?"Online voice "+(++online):"On-device voice "+(++local));}
                 }
-                ArrayAdapter<String> adapter=new ArrayAdapter<>(MainActivity.this,android.R.layout.simple_spinner_item,names);adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);voices.setAdapter(adapter);int selected=ids.indexOf(engine.preferredVoice);voices.setSelection(Math.max(0,selected));
+                }
+                ArrayAdapter<String> adapter=new ArrayAdapter<>(MainActivity.this,android.R.layout.simple_spinner_item,names);adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);voices.setAdapter(adapter);int selected=ids.indexOf(engine.preferredVoice);voices.setSelection(Math.max(0,selected));maleConfirm.setChecked(!neural&&selectedAccent.equals(engine.accent)&&engine.systemMaleConfirmed);
             }
         });
+        voices.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){public void onNothingSelected(AdapterView<?> p){}public void onItemSelected(AdapterView<?> p,View v,int i,long id){String selected=i>=0&&i<ids.size()?ids.get(i):"";if(!selected.equals(engine.preferredVoice)||!StudioConfig.ACCENTS[accent.getSelectedItemPosition()].equals(engine.accent))maleConfirm.setChecked(false);}});
+        full(voice,text("American/British voices are neural male profiles. The initial 103 MB model download needs Wi-Fi; after that voice synthesis runs offline. Other languages use auditioned Android voices.",12,MUTED,false));
         String[] speedNames={"0.85× · relaxed","1.0× · natural","1.15× · faster"};float[] speeds={.85f,1f,1.15f};int si=engine.speed<.95f?0:engine.speed>1.05f?2:1;Spinner speed=spinner(speedNames,si);field(voice,"Speech speed",speed);
         String[] toneNames={"Lower","Natural","Higher"};float[] pitches={.9f,1f,1.1f};Spinner pitch=spinner(toneNames,engine.pitch<.95f?0:engine.pitch>1.05f?2:1);field(voice,"Voice tone",pitch);
         Switch offline=toggle("Use on-device recognition only",engine.offline);full(voice,offline);full(voice,action("Android voice settings",CYAN,0xff24344d,()->{try{startActivity(new android.content.Intent("com.android.settings.TTS_SETTINGS"));}catch(Exception e){Toast.makeText(this,"Open Android Settings → Text-to-speech output",Toast.LENGTH_LONG).show();}}));full(voice,text("Different languages use on-device translation after a Wi-Fi model download. English accent changes do not require a translation model. Voice availability depends on installed Android speech services.",12,MUTED,false));full(box,voice);gap(box,12);
@@ -412,8 +460,8 @@ public class MainActivity extends ComponentActivity implements VoiceEngine.Liste
         TextView guide=text(StudioConfig.ROUTE_GUIDES[engine.route],12,MUTED,false);gap(routeCard,9);full(routeCard,guide);route.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){public void onNothingSelected(AdapterView<?> v){}public void onItemSelected(AdapterView<?> p,View v,int i,long id){guide.setText(StudioConfig.ROUTE_GUIDES[i]);if(i!=engine.route&&StudioConfig.remote(i))monitor.setChecked(false);}});
         full(box,routeCard);gap(box,17);
         TextView save=action("Save settings",WHITE,BLUE,()->{
-            int v=voices.getSelectedItemPosition();String id=v>=0&&v<ids.size()?ids.get(v):"";
-            prefs.edit().putString("input",StudioConfig.ACCENTS[input.getSelectedItemPosition()]).putString("accent",StudioConfig.ACCENTS[accent.getSelectedItemPosition()]).putString("voice",id)
+            int v=voices.getSelectedItemPosition();String id=v>=0&&v<ids.size()?ids.get(v):"";String selectedAccent=StudioConfig.ACCENTS[accent.getSelectedItemPosition()];
+            prefs.edit().putString("input",StudioConfig.ACCENTS[input.getSelectedItemPosition()]).putString("accent",StudioConfig.ACCENTS[accent.getSelectedItemPosition()]).putString("voice",id).putString("maleConfirmed",maleConfirm.isChecked()&&!id.isEmpty()?selectedAccent+"|"+id:"")
                 .putFloat("speed",speeds[speed.getSelectedItemPosition()]).putFloat("pitch",pitches[pitch.getSelectedItemPosition()]).putInt("route",route.getSelectedItemPosition()).putBoolean("offline",offline.isChecked()).putBoolean("monitor",monitor.isChecked()).putBoolean("repeat",repeat.isChecked()).putBoolean("hideTranscript",hide.isChecked()).putBoolean("fit",fitMode.isChecked()).putBoolean("hd",highQuality.isChecked()).putBoolean("fast",fastMode.isChecked()).putBoolean("subtitles",caption.isChecked()).apply();
             fit=fitMode.isChecked();hd=highQuality.isChecked();subtitles=caption.isChecked();cameraView.setScaleType(fit?PreviewView.ScaleType.FIT_CENTER:PreviewView.ScaleType.FILL_CENTER);frameButton.setText(fit?"Fit":"Fill");applyPrefs();refreshConfig();settings.dismiss();if(cameraWanted)bindCamera();
         });primaryBackground(save,false);full(box,save);settings.show();if(settings.getWindow()!=null){settings.getWindow().setLayout(-1,-1);settings.getWindow().setStatusBarColor(BG);settings.getWindow().setNavigationBarColor(BG);}
@@ -427,17 +475,18 @@ public class MainActivity extends ComponentActivity implements VoiceEngine.Liste
     @Override public void metrics(long ms,int phrases){if(destroyed)return;latency.setText(ms<0?"Voice prep —":"Voice prep "+ms+" ms");count.setText(phrases+" phrases");}
     @Override public void changed(){
         if(destroyed||engine==null)return;
-        boolean running=engine.running(),needs=engine.needsTranslation()&&!engine.languageReady();
-        String label=running?"■   Stop speaking":engine.preparing?"Preparing languages…":"▶   Start speaking";
-        startButton.setText(label);startButton.setEnabled(!engine.preparing);primaryBackground(startButton,running);
-        if(creatorStart!=null){creatorStart.setText(label);creatorStart.setEnabled(!engine.preparing);primaryBackground(creatorStart,running);}
-        prepareButton.setVisibility(needs?View.VISIBLE:View.GONE);prepareButton.setEnabled(!engine.preparing&&!running);
-        prepareButton.setText(engine.preparing?"Downloading languages…":"Prepare languages over Wi-Fi");
+        boolean running=engine.running(),male=engine.neuralMode()&&!engine.ready,needs=engine.needsTranslation()&&!engine.languageReady();
+        detail.setText(engine.profileLabel()+(engine.needsTranslation()?" • translated":""));
+        String label=running?"■   Stop speaking":engine.neural.loading?"Preparing male voice…":engine.preparing?"Preparing languages…":"▶   Start speaking";
+        startButton.setText(label);startButton.setEnabled(!engine.preparing&&!engine.neural.loading);primaryBackground(startButton,running);
+        if(creatorStart!=null){creatorStart.setText(label);creatorStart.setEnabled(!engine.preparing&&!engine.neural.loading);primaryBackground(creatorStart,running);}
+        prepareButton.setVisibility(male||needs?View.VISIBLE:View.GONE);prepareButton.setEnabled(!engine.preparing&&!running&&!engine.neural.loading);
+        prepareButton.setText(male?(engine.neural.loading?"Preparing male voice…":"Download male voice · 103 MB"):engine.preparing?"Downloading languages…":"Prepare languages over Wi-Fi");
         previewButton.setEnabled(!running&&engine.ready&&!engine.preparing);previewButton.setAlpha(previewButton.isEnabled()?1f:.55f);
     }
     @Override public void onRequestPermissionsResult(int r,String[] p,int[] g){super.onRequestPermissionsResult(r,p,g);if(g.length==0||g[0]!=PackageManager.PERMISSION_GRANTED){if(r==11)status("Microphone permission denied","Enable microphone in Android app permissions.");if(r==12||r==13||r==14)cameraState.setText("PERMISSION DENIED");return;}if(r==11){if(remoteReady())engine.start();}if(r==13)directDialog();if(r==14)openCreator();if(r==12){cameraWanted=true;updateCameraFrame();bindCamera();}}
     @Override protected void onResume(){super.onResume();resumed=true;if(cameraWanted)bindCamera();}
-    @Override protected void onStop(){resumed=false;if(creator!=null)exitCreator();stopRemote();closeCamera();if(engine!=null&&(engine.running()||engine.preparing))engine.stop();super.onStop();}
+    @Override protected void onStop(){resumed=false;screenAudioArmed=false;if(creator!=null)exitCreator();stopRemote();closeCamera();if(engine!=null&&(engine.running()||engine.preparing))engine.stop();super.onStop();}
     @Override protected void onDestroy(){destroyed=true;stopRemote();ui.removeCallbacksAndMessages(null);broadcast.close();delivery.shutdownNow();closeCamera();if(engine!=null)engine.close();super.onDestroy();}
     final class WaveView extends View {
         final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);final float[] values=new float[44];

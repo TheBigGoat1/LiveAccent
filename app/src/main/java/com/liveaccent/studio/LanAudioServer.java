@@ -10,6 +10,8 @@ import java.util.concurrent.*;
 /** Private, token-protected local test endpoint. No microphone or camera stream. */
 final class LanAudioServer implements AutoCloseable {
     private final ServerSocket server;private final Thread worker;private final String path;
+    private final String pairCode;private final long pairDeadline=System.nanoTime()+TimeUnit.MINUTES.toNanos(10);
+    private int pairAttempts;private boolean paired;private volatile long lastPcPoll;private volatile int pcPlayed;
     private final ArrayDeque<Clip> clips=new ArrayDeque<>();
     private int bytes,sequence;private volatile boolean closed;
     private final java.util.concurrent.atomic.AtomicInteger received=new java.util.concurrent.atomic.AtomicInteger();
@@ -20,7 +22,7 @@ final class LanAudioServer implements AutoCloseable {
     private static final class Clip { final int id;final byte[] wav;Clip(int i,byte[] w){id=i;wav=w;} }
     LanAudioServer(InetAddress address) throws IOException {
         byte[] token=new byte[16];new SecureRandom().nextBytes(token);StringBuilder id=new StringBuilder();for(byte b:token)id.append(String.format(Locale.ROOT,"%02x",b&255));path="/"+id+"/";
-        server=new ServerSocket(0,8,address);worker=new Thread(this::serve,"LiveAccent private receiver");worker.setDaemon(true);worker.start();
+        pairCode=String.format(Locale.ROOT,"%08d",new SecureRandom().nextInt(100000000));server=new ServerSocket(0,8,address);worker=new Thread(this::serve,"LiveAccent private receiver");worker.setDaemon(true);worker.start();
     }
     static InetAddress wifiAddress() throws SocketException {
         Enumeration<NetworkInterface> interfaces=NetworkInterface.getNetworkInterfaces();
@@ -28,6 +30,11 @@ final class LanAudioServer implements AutoCloseable {
             Enumeration<InetAddress> addresses=ni.getInetAddresses();while(addresses.hasMoreElements()){InetAddress ip=addresses.nextElement();if(ip instanceof Inet4Address&&ip.isSiteLocalAddress())return ip;}}
         throw new SocketException("No private Wi-Fi IPv4");
     }
+    String address(){return server.getInetAddress().getHostAddress()+":"+server.getLocalPort();}
+    String pairingCode(){return pairCode;}
+    synchronized boolean claim(String code){if(closed||paired||System.nanoTime()>pairDeadline||pairAttempts>=8)return false;pairAttempts++;if(!pairCode.equals(code))return false;paired=true;return true;}
+    boolean pcOnline(){return lastPcPoll!=0&&System.nanoTime()-lastPcPoll<TimeUnit.SECONDS.toNanos(25);}
+    int pcPlayed(){return pcPlayed;}
     String url(){return "http://"+server.getInetAddress().getHostAddress()+":"+server.getLocalPort()+path;}
     synchronized boolean offer(byte[] data){if(closed||data.length<44||data.length>WavPcm.MAX_BYTES)return false;while(!clips.isEmpty()&&(clips.size()>=12||bytes+data.length>12*1024*1024))bytes-=clips.removeFirst().wav.length;clips.addLast(new Clip(++sequence,data.clone()));bytes+=data.length;return true;}
     int received(){return received.get();}
@@ -66,10 +73,20 @@ final class LanAudioServer implements AutoCloseable {
         OutputStream out=s.getOutputStream();
         if(parts.length!=3||!parts[0].equals("GET")){reply(out,"400 Bad Request","text/plain",new byte[0],"");return;}
         String target=parts[1];
+        if(target.startsWith("/pair?code=")){
+            if(claim(target.substring("/pair?code=".length())))reply(out,"200 OK","text/plain",path.getBytes(StandardCharsets.US_ASCII),"");
+            else reply(out,"403 Forbidden","text/plain",new byte[0],"");
+            return;
+        }
+        boolean pc=target.startsWith(path+"pc-");
+        if(pc){
+            synchronized(this){if(!paired){reply(out,"403 Forbidden","text/plain",new byte[0],"");return;}}
+            lastPcPoll=System.nanoTime();target=path+target.substring((path+"pc-").length());
+        }
         if(target.equals(path)){reply(out,"200 OK","text/html; charset=utf-8",PAGE.getBytes(StandardCharsets.UTF_8),"");return;}
         if(target.equals(path+"cursor")){lastPollNanos=System.nanoTime();reply(out,"200 OK","text/plain",Integer.toString(cursor()).getBytes(StandardCharsets.US_ASCII),"");return;}
         if(target.startsWith(path+"ack?id=")){int id;try{id=Integer.parseInt(target.substring((path+"ack?id=").length()));}catch(NumberFormatException e){reply(out,"400 Bad Request","text/plain",new byte[0],"");return;}
-            acknowledge(id);lastPollNanos=System.nanoTime();reply(out,"204 No Content","text/plain",new byte[0],"");return;}
+            acknowledge(id);if(pc&&id>0&&id<=cursor())pcPlayed=Math.max(pcPlayed,id);lastPollNanos=System.nanoTime();reply(out,"204 No Content","text/plain",new byte[0],"");return;}
         if(target.startsWith(path+"next?after=")){int after;try{after=Integer.parseInt(target.substring((path+"next?after=").length()));if(after<0)throw new NumberFormatException();}catch(NumberFormatException e){reply(out,"400 Bad Request","text/plain",new byte[0],"");return;}
             lastPollNanos=System.nanoTime();Clip c=next(after);if(c==null)reply(out,"204 No Content","text/plain",new byte[0],"");else{reply(out,"200 OK","audio/wav",c.wav,"X-Phrase: "+c.id+"\r\n");received.incrementAndGet();}return;}
         reply(out,"404 Not Found","text/plain",new byte[0],"");

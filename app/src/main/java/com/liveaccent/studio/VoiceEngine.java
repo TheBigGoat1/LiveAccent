@@ -35,11 +35,14 @@ final class VoiceEngine {
     final Listener listener;
     final PhraseQueue pending=new PhraseQueue(3);
     final TranslationBridge translation=new TranslationBridge();
+    final NeuralVoice neural;
+    boolean systemMaleConfirmed;
+    int voiceConfig;
     TextToSpeech tts;
     SpeechRecognizer recognizer;
     MediaPlayer player;
     boolean initialized,ready,active,busy,listening,closed,preparing;
-    boolean repeat=true,monitor=true,offline=false,fast=true;
+    boolean repeat=true,monitor=true,offline=false,fast=true,testOnly=false;
     int route=0,generation=0,epoch=0,sequence=0,failures=0,phrases=0;
     float speed=1f,pitch=1f;
     String accent="en-US",input="en-US",preferredVoice="",renderId="";
@@ -47,10 +50,10 @@ final class VoiceEngine {
     File rendered;
     long speechEnd,phraseEnd,renderStart;
     VoiceEngine(Context context,Listener listener){
-        this.context=context;this.listener=listener;
+        this.context=context;this.listener=listener;neural=new NeuralVoice(context);
         tts=new TextToSpeech(context,result->main.post(()->{
             if(closed)return;initialized=result==TextToSpeech.SUCCESS;
-            if(initialized)configureVoice();else listener.status("Voice engine unavailable","Enable Android text-to-speech in Settings.");
+            if(!neuralMode()||(!neural.ready&&!neural.loading))configureVoice();
             listener.changed();
         }));
         tts.setOnUtteranceProgressListener(new UtteranceProgressListener(){
@@ -64,24 +67,42 @@ final class VoiceEngine {
     }
     boolean needsTranslation(){return StudioConfig.needsTranslation(input,accent);}
     boolean languageReady(){return !needsTranslation()||translation.prepared;}
+    boolean neuralMode(){return VoiceProfiles.neural(accent);}
+    boolean maleReady(){return neuralMode()&&ready||!neuralMode()&&ready&&systemMaleConfirmed;}
+    String profileLabel(){return VoiceProfiles.label(accent,preferredVoice);}
     void configureVoice(){
-        if(!initialized||closed)return;
-        Locale locale=StudioConfig.locale(accent);voices.clear();
-        Set<Voice> all=tts.getVoices();
+        if(closed)return;
+        int config=++voiceConfig;ready=false;voices.clear();
+        try{translation.configure(input,accent);}catch(Exception e){translation.close();}
+        preparing=false;
+        if(neuralMode()){
+            String[] ids=VoiceProfiles.ids(accent);if(!ids[0].equals(preferredVoice)&&!ids[1].equals(preferredVoice))preferredVoice=ids[0];
+            ready=neural.ready;
+            if(ready){voiceStatus();return;}
+            listener.status("Male neural voice pack",neural.installed()?"Loading installed voice…":"Tap Download male voice once on Wi-Fi (103 MB). Then it runs on-device.");
+            if(neural.installed()&&!neural.loading)neural.prepare(false,v->{if(config==voiceConfig){listener.status("Preparing male voice",v);listener.changed();}},ok->{if(config==voiceConfig&&!closed){ready=ok;voiceStatus();}});
+            listener.changed();return;
+        }
+        if(!initialized){listener.status("Android voice unavailable","Enable text-to-speech or select American/British neural male.");listener.changed();return;}
+        Locale locale=StudioConfig.locale(accent);Set<Voice> all=tts.getVoices();
         if(all!=null)for(Voice v:all)if(StudioConfig.sameVoiceLocale(locale,v.getLocale()))voices.add(v);
         voices.sort(Comparator.comparing(Voice::isNetworkConnectionRequired).thenComparing(Comparator.comparingInt(Voice::getQuality).reversed()).thenComparing(Voice::getName));
         int available=tts.setLanguage(locale);ready=available>=TextToSpeech.LANG_AVAILABLE;
         Voice chosen=null;for(Voice v:voices)if(v.getName().equals(preferredVoice)){chosen=v;break;}
-        if(chosen==null&&!voices.isEmpty())chosen=voices.get(0);
+        if(chosen==null&&!voices.isEmpty()){chosen=voices.get(0);systemMaleConfirmed=false;}
         if(chosen!=null){ready=tts.setVoice(chosen)==TextToSpeech.SUCCESS;preferredVoice=chosen.getName();}
-        // Do not silently pass off another English country as the selected accent.
-        else if(locale.getLanguage().equals("en")&&!locale.getCountry().isEmpty()&&available<TextToSpeech.LANG_COUNTRY_AVAILABLE)ready=false;
-        tts.setSpeechRate(speed);tts.setPitch(pitch);
-        try{translation.configure(input,accent);}catch(Exception e){translation.close();}
-        preparing=false;
-        listener.status(!ready?"Voice not installed":languageReady()?"Ready to speak":"Prepare translation",
-            !ready?"Install the selected speech voice or choose another in Settings.":languageReady()?"Tap Start speaking, then talk naturally.":"Download the selected language models over Wi-Fi before starting.");
+        else {systemMaleConfirmed=false;if(locale.getLanguage().equals("en")&&!locale.getCountry().isEmpty()&&available<TextToSpeech.LANG_COUNTRY_AVAILABLE)ready=false;}
+        tts.setSpeechRate(speed);tts.setPitch(pitch);voiceStatus();
+    }
+    void voiceStatus(){
+        listener.status(!ready?"Voice not ready":!neuralMode()&&!systemMaleConfirmed?"Audition the installed voice":languageReady()?"Ready to speak":"Prepare translation",
+            !ready?(neuralMode()?"Download or retry the neural male voice pack.":"Install the selected Android voice."):!neuralMode()&&!systemMaleConfirmed?"Hear AI voice and confirm it is male in Settings before broadcasting.":languageReady()?"Tap Start speaking, then talk naturally.":"Prepare translation over Wi-Fi before starting.");
         listener.changed();
+    }
+    void prepareMaleVoice(){
+        if(closed||running()||!neuralMode()||ready||neural.loading)return;
+        final int config=voiceConfig;
+        neural.prepare(true,v->{if(config==voiceConfig&&!closed){listener.status("Preparing male voice",v);listener.changed();}},ok->{if(config==voiceConfig&&!closed){ready=ok;voiceStatus();}});listener.changed();
     }
     void prepareLanguages(){
         if(closed||running()||!ready||languageReady()||preparing)return;
@@ -92,14 +113,15 @@ final class VoiceEngine {
             listener.status(ok?"Translation ready":"Language download failed",ok?"Tap Start speaking to translate and generate the selected voice.":"Connect to Wi-Fi and try Prepare languages again.");listener.changed();
         }));}catch(Exception e){preparing=false;listener.status("Language download failed","Try another language or retry on Wi-Fi.");listener.changed();}
     }
-    boolean fastMode(){return StudioConfig.fastPipeline(route,monitor,repeat,fast);}
+    boolean fastMode(){return !testOnly&&StudioConfig.fastPipeline(route,monitor,repeat,fast);}
     boolean running(){return active||busy||listening;}
     boolean hasPending(){return busy||pending.size()>0;}
     void start(){
         if(closed||running()||preparing)return;
-        if(!ready){listener.status("Voice not ready","Open Settings and select an installed voice.");return;}
+        if(!ready){if(neuralMode())prepareMaleVoice();else listener.status("Voice not ready","Open Settings and select an installed voice.");return;}
+        if(!maleReady()&&route!=0){listener.status("Confirm male voice first","Audition the voice, then confirm its sound in Settings.");return;}
         if(!languageReady()){prepareLanguages();return;}
-        epoch++;active=true;failures=0;phrases=0;pending.clear();listener.metrics(-1,0);listener.output("",needsTranslation());notifyState();listen();
+        epoch++;testOnly=false;active=true;failures=0;phrases=0;pending.clear();listener.metrics(-1,0);listener.output("",needsTranslation());notifyState();listen();
     }
     void notifyState(){listener.queue(pending.size()+(busy?1:0),listening);listener.changed();}
     void disposeRecognizer(){if(recognizer!=null){SpeechRecognizer old=recognizer;recognizer=null;try{old.cancel();old.destroy();}catch(Exception ignored){}}}
@@ -163,11 +185,17 @@ final class VoiceEngine {
     static boolean retryable(int e){return e==SpeechRecognizer.ERROR_RECOGNIZER_BUSY||e==SpeechRecognizer.ERROR_NETWORK||e==SpeechRecognizer.ERROR_NETWORK_TIMEOUT||e==SpeechRecognizer.ERROR_SERVER||e==SpeechRecognizer.ERROR_AUDIO;}
     void preview(String text){
         if(running()||closed||preparing)return;
-        if(!ready){listener.status("Voice not ready","Choose an installed voice.");return;}
+        if(!ready){if(neuralMode())prepareMaleVoice();else listener.status("Voice not ready","Choose an installed voice.");return;}
         if(!languageReady()){prepareLanguages();return;}
         if(text.trim().isEmpty())text=StudioConfig.language(input).equals("en")?"Hello! Welcome to my live stream. This is LiveAccent.":"";
         if(text.isEmpty()){listener.status("Type a sample first","Enter a short phrase in the spoken-language transcript box.");return;}
         pending.offer(text,SystemClock.elapsedRealtime());pump();
+    }
+    void sendTest(String text){
+        if(closed||running()||!ready||!maleReady()||!languageReady()||!StudioConfig.remote(route))return;
+        if(text.trim().isEmpty())text=StudioConfig.language(input).equals("en")?"This is LiveAccent. This is the generated male voice test.": "";
+        if(text.isEmpty()){listener.status("Type a test phrase","Enter sample words in the source-language transcript.");return;}
+        epoch++;active=true;testOnly=true;phrases=0;pending.offer(text,SystemClock.elapsedRealtime());pump();
     }
     void pump(){
         if(closed||busy)return;
@@ -190,7 +218,8 @@ final class VoiceEngine {
         listener.output(text,translated);
         if(!listening)listener.status("Generating AI voice","Preparing transformed speech.");
         if(rendered!=null)rendered.delete();
-        rendered=new File(context.getCacheDir(),"voice-"+sequence+".wav");
+        rendered=new File(context.getCacheDir(),"voice-"+epoch+"-"+sequence+".wav");
+        if(neuralMode()){final File file=rendered;final int ticket=epoch;neural.synthesize(text,VoiceProfiles.speaker(accent,preferredVoice),speed,file,ok->{if(!currentRender(ticket,id)){file.delete();return;}if(ok)onRendered(id);else fail("Neural voice failed","Try a shorter phrase or reload the voice pack.");});return;}
         if(tts.synthesizeToFile(text,new Bundle(),rendered,id)!=TextToSpeech.SUCCESS)fail("Voice generation failed","Try another voice.");
     }
     void onRendered(String id){
@@ -230,16 +259,17 @@ final class VoiceEngine {
     }
     void finishSessionIfIdle(){
         if(hasPending())return;
-        if(active&&repeat){if(!listening){listener.status("Ready for next phrase","Wait for listening before speaking.");scheduleListen(fastMode()?100:220);}}
+        if(active&&testOnly){active=false;testOnly=false;listener.status("AI test sent","Check the PC meter and listen on a second device.");}
+        else if(active&&repeat){if(!listening){listener.status("Ready for next phrase","Wait for listening before speaking.");scheduleListen(fastMode()?100:220);}}
         else{active=false;listener.status("Ready to speak","Preview the AI voice or start speaking again.");}
         notifyState();
     }
     void stop(){
-        epoch++;generation++;active=false;busy=false;listening=false;renderId="";pending.clear();main.removeCallbacksAndMessages(null);
+        epoch++;generation++;neural.cancelRender();testOnly=false;active=false;busy=false;listening=false;renderId="";pending.clear();main.removeCallbacksAndMessages(null);
         disposeRecognizer();releasePlayer();if(tts!=null)tts.stop();if(rendered!=null){rendered.delete();rendered=null;}
         listener.flushRemote();listener.meter(0);listener.status(ready?"Ready to speak":"Voice not ready","Session stopped.");notifyState();
         if(preparing){preparing=false;try{translation.configure(input,accent);}catch(Exception ignored){}}
     }
     void fail(String title,String hint){stop();listener.status(title,hint);}
-    void close(){stop();closed=true;translation.close();if(tts!=null){tts.shutdown();tts=null;}}
+    void close(){stop();closed=true;translation.close();neural.close();if(tts!=null){tts.shutdown();tts=null;}}
 }

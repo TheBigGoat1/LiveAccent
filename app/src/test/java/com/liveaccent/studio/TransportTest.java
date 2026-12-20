@@ -46,4 +46,19 @@ public class TransportTest {
             assertTrue(receiver.offer(wave((short)77)));HttpURLConnection next=get(url+"next?after=1");assertEquals(200,next.getResponseCode());assertEquals("2",next.getHeaderField("X-Phrase"));next.getInputStream().close();next.disconnect();
         }
     }
+
+    @Test public void pcPairingAndPlaybackAck() throws Exception{
+        try(LanAudioServer receiver=new LanAudioServer(InetAddress.getByName("127.0.0.1"))){
+            String root="http://"+receiver.address();
+            HttpURLConnection denied=get(receiver.url()+"pc-cursor");assertEquals(403,denied.getResponseCode());denied.disconnect();
+            String wrong=receiver.pairingCode().equals("00000000")?"11111111":"00000000";
+            HttpURLConnection bad=get(root+"/pair?code="+wrong);assertEquals(403,bad.getResponseCode());bad.disconnect();
+            HttpURLConnection pair=get(root+"/pair?code="+receiver.pairingCode());assertEquals(200,pair.getResponseCode());assertEquals(new URL(receiver.url()).getPath(),new String(pair.getInputStream().readAllBytes()));pair.disconnect();
+            HttpURLConnection duplicate=get(root+"/pair?code="+receiver.pairingCode());assertEquals(403,duplicate.getResponseCode());duplicate.disconnect();
+            HttpURLConnection cursor=get(receiver.url()+"pc-cursor");assertEquals(200,cursor.getResponseCode());cursor.disconnect();assertTrue(receiver.pcOnline());
+            byte[] audio=wave((short)123);assertTrue(receiver.offer(audio));
+            HttpURLConnection next=get(receiver.url()+"pc-next?after=0");assertEquals(200,next.getResponseCode());assertArrayEquals(audio,next.getInputStream().readAllBytes());next.disconnect();
+            HttpURLConnection ack=get(receiver.url()+"pc-ack?id=1");assertEquals(204,ack.getResponseCode());ack.disconnect();assertEquals(1,receiver.pcPlayed());
+        }
+    }
 }

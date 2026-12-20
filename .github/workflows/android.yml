@@ -31,3 +31,63 @@ jobs:
           name: Unit-test-results
           path: app/build/test-results/testDebugUnitTest/
           if-no-files-found: ignore
+  windows-bridge:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Test Windows receiver
+        run: |
+          cd pc
+          python -m pip install -r requirements.txt
+          python -m unittest -v test_bridge
+      - name: Build Windows standalone bridge
+        run: |
+          cd pc
+          python -m PyInstaller --noconfirm --clean --onefile --windowed --name LiveAccent-PC-Bridge --collect-all sounddevice --collect-binaries _sounddevice_data bridge.py
+          $p = Start-Process -FilePath ".\dist\LiveAccent-PC-Bridge.exe" -ArgumentList "--self-test" -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw "Bridge standalone runtime check failed" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LiveAccent-PC-Bridge
+          path: pc/dist/LiveAccent-PC-Bridge.exe
+  neural-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify neural model and generate a male voice sample
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/accent-model /tmp/accent-runtime
+          curl -fL --retry 3 --max-time 180 https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-en-v0_19.tar.bz2 -o /tmp/kokoro.tar.bz2
+          echo "c9f0dd393615805b0bab050c340834d5e684e732aec91c0e860cd30e982c08bd  /tmp/kokoro.tar.bz2" | sha256sum -c -
+          tar xjf /tmp/kokoro.tar.bz2 -C /tmp/accent-model
+          curl -fL --retry 3 --max-time 180 https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.0/sherpa-onnx-v1.13.0-linux-x64-shared.tar.bz2 -o /tmp/sherpa.tar.bz2
+          echo "4f6d6d406819cc6637a3c940454de6f0592c46a2423224407da23883b25e73ac  /tmp/sherpa.tar.bz2" | sha256sum -c -
+          tar xjf /tmp/sherpa.tar.bz2 -C /tmp/accent-runtime
+          MODEL="$(find /tmp/accent-model -name '*.onnx' -type f | head -1)"
+          DIR="$(dirname "$MODEL")"
+          BIN="$(find /tmp/accent-runtime -name sherpa-onnx-offline-tts -type f | head -1)"
+          LIBDIR="$(find /tmp/accent-runtime -name libonnxruntime.so -printf '%h\n' | head -1)"
+          test -s "$MODEL"; test -s "$DIR/voices.bin"; test -s "$DIR/tokens.txt"; test -d "$DIR/espeak-ng-data"; test -x "$BIN"
+          export LD_LIBRARY_PATH="$LIBDIR:$(dirname "$BIN")/../lib:${LD_LIBRARY_PATH:-}"
+          mkdir -p samples
+          "$BIN" --kokoro-model="$MODEL" --kokoro-voices="$DIR/voices.bin" --kokoro-tokens="$DIR/tokens.txt" --kokoro-data-dir="$DIR/espeak-ng-data" --num-threads=4 --sid=6 --output-filename=samples/LiveAccent-American-Male.wav "Hello, welcome to my live stream. This is LiveAccent, speaking with a natural American voice."
+          "$BIN" --kokoro-model="$MODEL" --kokoro-voices="$DIR/voices.bin" --kokoro-tokens="$DIR/tokens.txt" --kokoro-data-dir="$DIR/espeak-ng-data" --num-threads=4 --sid=9 --output-filename=samples/LiveAccent-British-Male.wav "Hello, welcome to my live stream. This is LiveAccent, using the British male voice."
+          python3 - <<'PY'
+          import wave, pathlib
+          for p in pathlib.Path('samples').glob('*.wav'):
+              with wave.open(str(p),'rb') as w:
+                  assert w.getframerate()==24000 and w.getnchannels()==1 and w.getsampwidth()==2
+                  assert w.getnframes()>24000
+                  assert any(w.readframes(w.getnframes()))
+                  print(p, 'verified generated PCM')
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Male-voice-samples
+          path: samples/*.wav

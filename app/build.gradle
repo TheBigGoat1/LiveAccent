@@ -6,8 +6,8 @@ android {
         applicationId 'com.liveaccent.studio'
         minSdk 26
         targetSdk 35
-        versionCode 9
-        versionName '0.10.0'
+        versionCode 10
+        versionName '0.11.0'
         if (!project.hasProperty('universal')) {
             ndk { abiFilters 'arm64-v8a' }
         }
@@ -17,7 +17,27 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
 }
+// Pin the native runtime by release digest rather than an unversioned Maven URL.
+def nativeRuntime = new File(rootProject.projectDir, '.gradle/liveaccent/sherpa-onnx-static-link-onnxruntime-1.13.0.aar')
+def nativeDigest = '03efd25ed3c9e8b4ff96ab7806ceb42e7606c49448e9cf6ef8686dcbe79f2e4f'
+def sha256 = { File f ->
+    def md = java.security.MessageDigest.getInstance('SHA-256')
+    f.withInputStream { input -> byte[] buf = new byte[65536]; int n; while ((n = input.read(buf)) != -1) md.update(buf,0,n) }
+    md.digest().encodeHex().toString()
+}
+if (!nativeRuntime.isFile() || sha256(nativeRuntime) != nativeDigest) {
+    nativeRuntime.parentFile.mkdirs()
+    def temp = new File(nativeRuntime.parentFile, nativeRuntime.name + '.part')
+    def connection = new URL('https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.0/sherpa-onnx-static-link-onnxruntime-1.13.0.aar').openConnection()
+    connection.connectTimeout=20000; connection.readTimeout=90000
+    connection.setRequestProperty('User-Agent','LiveAccent Android build')
+    connection.inputStream.withCloseable { input -> temp.withOutputStream { out -> out << input } }
+    if (sha256(temp) != nativeDigest) { temp.delete(); throw new GradleException('Pinned neural runtime checksum mismatch') }
+    java.nio.file.Files.move(temp.toPath(),nativeRuntime.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+}
 dependencies {
+    implementation files(nativeRuntime)
+    implementation 'org.apache.commons:commons-compress:1.27.1'
     implementation 'com.google.mlkit:translate:17.0.3'
     implementation 'com.google.zxing:core:3.5.3'
     implementation 'com.github.pedroSG94.RootEncoder:library:2.5.9'
